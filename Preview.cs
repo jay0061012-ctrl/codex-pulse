@@ -1,0 +1,120 @@
+#if PREVIEW
+using System;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Input;
+using System.Windows.Automation;
+namespace Pulse {
+internal partial class Dashboard {
+    // Preview the real strip alongside a representative text selector.
+    public FrameworkElement SelectorPreview(){
+        Fit(480);
+        var name=Txt(Model(V.Current.Model),13.5,"#F6F6F6");
+        name.VerticalAlignment=VerticalAlignment.Center;
+        var row=Row(Mini,Margin(name,8),Margin(Icon("down",14,Sub),6));
+        row.VerticalAlignment=VerticalAlignment.Center;
+        row.HorizontalAlignment=HorizontalAlignment.Center;
+        return new Border{Child=row,Height=46,CornerRadius=new CornerRadius(16),Background=C("#343435"),Padding=new Thickness(12,0,12,0)};
+    }
+}
+class Preview {
+    static Border FindLink(DependencyObject root,string name){
+        Border b=root as Border;
+        if(b!=null&&b.Focusable&&AutomationProperties.GetName(b).Contains(name))return b;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++){
+            Border hit=FindLink(VisualTreeHelper.GetChild(root,i),name);
+            if(hit!=null)return hit;
+        }
+        return null;
+    }
+    static void Press(Dashboard ui,string name){
+        ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
+        Border b=FindLink(ui.Full,name);
+        Checks.Check(b!=null,"link "+name);
+        b.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+    }
+    static void Navigate(Dashboard ui){
+        string[] labels={"","点击切换会话","查看本月每日用量","查看上下文与工具分布","面板设置","查看测速口径","查看额度记录"};
+        for(int i=1;i<labels.Length;i++){
+            Press(ui,labels[i]);Checks.Check(ui.Page==i,"open details");
+            Press(ui,"返回仪表盘");Checks.Check(ui.Page==0,"back");
+        }
+        bool pin=false,mini=false,follow=false,change=false;
+        ui.TogglePin=()=>pin=true;ui.Collapse=()=>mini=true;ui.SelectInline=()=>follow=true;ui.Select=id=>change=true;
+        Press(ui,"点击切换会话");Press(ui,"跟随当前窗口");Press(ui,"面板设置");Press(ui,"对齐模型");Press(ui,"返回仪表盘");
+        Press(ui,"展开后保持");Press(ui,"收起为状态条");
+        Checks.Check(pin&&mini&&follow&&change,"control callbacks");
+        Console.WriteLine("PASS | navigation, pin, collapse, session and dock callbacks");
+    }
+    static void Png(FrameworkElement e,double w,double h,string name,int scale=2) {
+        e.Measure(new Size(w,h));var ds=e.DesiredSize; Size size=new Size(double.IsInfinity(w)?Math.Ceiling(ds.Width):w,double.IsInfinity(h)?Math.Ceiling(ds.Height):h);
+        e.Arrange(new Rect(new Point(0,0),size));e.UpdateLayout();
+        var bmp=new RenderTargetBitmap((int)(size.Width*scale),(int)(size.Height*scale),scale*96,scale*96,PixelFormats.Pbgra32);
+        bmp.Render(e);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
+        using(var file=File.Create(name+".png"))enc.Save(file);Console.WriteLine("{0} {1}",name,size);
+    }
+    [STAThread] static void Main(){
+        try{
+            var app=new Application();var reader=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
+            reader.Refresh();var v=reader.Read("",DateTime.Now);
+            foreach(var process in System.Diagnostics.Process.GetProcessesByName("ChatGPT"))using(process){
+                if(process.MainWindowHandle==IntPtr.Zero)continue;
+                var routes=new DesktopRoutes();long h=process.MainWindowHandle.ToInt64();string id=routes.Read(process.Id,h);
+                var active=reader.ForPanel(routes.Pool(h),DateTime.Now,id);if(active.Current!=null)v=active;
+            }
+            Checks.Report(v);
+            var ui=new Dashboard();
+            if(v.Current!=null)v.Current.Title="Codex · 示例对话";
+            ui.Render(v);Png(ui.Full,356,double.PositiveInfinity,"main");Png(ui.Mini,double.PositiveInfinity,double.PositiveInfinity,"mini");
+            InteractionChecks.Run();
+            foreach(int room in new[]{382,260,130,74}){
+                ui.Fit(room);var outer=new Border{Child=ui.Mini,Background=new SolidColorBrush(Color.FromRgb(52,52,53)),Height=36,Width=room};
+                ui.Mini.HorizontalAlignment=HorizontalAlignment.Right;
+                Png(outer,room,36,"strip"+room);
+                Checks.Check(ui.Mini.ActualWidth<room,"strip clears controls");
+                Console.WriteLine("strip fields "+ui.StripLevel+" width "+ui.Mini.ActualWidth);
+                outer.Child=null;
+            }
+            ui.Fit(382);
+            var collection=new System.Windows.Controls.Primitives.UniformGrid{Columns=2,Rows=2,Background=new SolidColorBrush(Color.FromRgb(16,17,19))};
+            for(int n=1;n<=4;n++){
+                var detail=ui.Flyout(n);Png(detail,Dashboard.FlyWidth,double.PositiveInfinity,"hover"+n);
+                var slot=new StackPanel{VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(12)};
+                slot.Children.Add(detail);
+                var strip=new Dashboard();strip.Render(v);strip.Fit(382);strip.Highlight(n);
+                var bar=new Border{Background=new SolidColorBrush(Color.FromRgb(52,52,53)),Child=strip.Mini,Padding=new Thickness(4),CornerRadius=new CornerRadius(12),Margin=new Thickness(0,8,0,0),HorizontalAlignment=HorizontalAlignment.Center};
+                slot.Children.Add(bar);collection.Children.Add(slot);
+            }
+            Png(collection,712,double.PositiveInfinity,"four");
+            if(v.Current!=null){
+                var preview=new Dashboard();preview.Render(v);
+                Png(preview.SelectorPreview(),double.PositiveInfinity,46,"selector",3);
+                var pair=new System.Windows.Controls.Primitives.UniformGrid{Columns=2,Rows=1,Background=new SolidColorBrush(Color.FromRgb(16,17,19))};
+                var second=v.Choices.FirstOrDefault(x=>x.Model!=""&&x.Model!=v.Current.Model);
+                if(second!=null){
+                    foreach(string id in new[]{v.Current.Id,second.Id}){
+                        var snapshot=reader.Read("",DateTime.Now,id);var card=new Dashboard();card.Render(snapshot);
+                        var content=card.Flyout(4);content.Margin=new Thickness(10);
+                        pair.Children.Add(content);
+                    }
+                    Png(pair,696,double.PositiveInfinity,"models");
+                }
+            }
+            ui.Fit(0);
+            Png(ui.Full,356,670,"short",1);if(v.Current!=null)Navigate(ui);
+            foreach(int i in new[]{2,3,4,5,6}){ui.Go(i);Png(ui.Full,356,820,"page"+i,1);}
+            var prev=v.Choices.FirstOrDefault(x=>x.Completed>0);
+            if(prev!=null){ui.Page=0;var v2=reader.Read(prev.Id,DateTime.Now);v2.Current.Title="Codex · 已完成的会话";ui.Render(v2);Png(ui.Full,356,double.PositiveInfinity,"prev",1);}
+            ui.Page=0;ui.Render(new View());Png(ui.Full,356,480,"empty",1);
+            var demo=new Log{Title="还没有请求",Model="gpt-6.3-astra"};
+            ui.Render(new View{Current=demo});Png(ui.Full,356,double.PositiveInfinity,"wait",1);
+            Console.WriteLine("Rendering OK");
+        }catch(Exception e){Console.Error.WriteLine(e.ToString());Environment.ExitCode=1;}
+    }
+}
+}
+#endif

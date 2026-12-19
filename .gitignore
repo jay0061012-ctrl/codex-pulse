@@ -1,0 +1,12 @@
+bin/
+obj/
+*.exe
+*.log
+*.jsonl
+*.png
+*.zip
+*.pdb
+position.txt
+last-model-position.txt
+.env*
+.vs/

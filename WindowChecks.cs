@@ -1,0 +1,236 @@
+#if WINDOW_TEST
+using System;
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Input;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using D=System.Drawing;
+namespace Pulse {
+internal partial class Companion {
+    private static void Require(bool ok,string message){if(!ok)throw new Exception(message);}
+    private static string ReadLabels(DependencyObject d){
+        var t=d as TextBlock;if(t!=null)return t.Text+" ";
+        string s="";
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(d);i++)s+=ReadLabels(VisualTreeHelper.GetChild(d,i));
+        return s;
+    }
+    static int CountWeekDashes(DependencyObject node){
+        var b=node as Border;
+        var brush=b==null?null:b.Background as SolidColorBrush;
+        int count=brush!=null&&brush.Color==Color.FromRgb(255,199,109)?1:0;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+            count+=CountWeekDashes(VisualTreeHelper.GetChild(node,i));
+        return count;
+    }
+    static void VerifyWeeklyQuota(){
+        var panel=new Dashboard();
+        var limits=new Limits(null,DateTimeOffset.Now.ToUnixTimeMilliseconds());
+        limits.Values.Add(new WindowLimit{Minutes=10080,Remaining=83,Reset=limits.At/1000+390300});
+        var v=new View{Current=new Log(),Quota=limits};
+        foreach(int pct in new[]{65,0,1,50,99,100,-1}){
+            v.Forecast=pct<0?null:new Week{Marker=pct,Used=17,Today=7};
+            panel.Render(v);
+            // At 65% the old legend aligned with the guide. Check the entire card.
+            foreach(int page in new[]{0,6,3}){
+                FrameworkElement card;
+                if(page==3)card=panel.Flyout(3);
+                else{panel.Go(page);card=panel.Full;}
+                card.Measure(new Size(card.Width,1200));
+                card.Arrange(new Rect(0,0,card.Width,1200));card.UpdateLayout();
+                int dashes=CountWeekDashes(card);
+                Require(dashes==(pct<0?0:4),"weekly marker on page "+page+" at "+pct+"% has "+dashes+" dashes");
+                string text=ReadLabels(card);
+                Require(text.Contains("83%")&&(pct<0?!text.Contains("本周时间剩余"):text.Contains("本周时间剩余 "+pct+"%")),"weekly quota labels");
+            }
+        }
+        Console.WriteLine("PASS | single weekly guide and labels in dashboard, details and hover, including missing forecast");
+    }
+    static IEnumerable<T> Descendants<T>(DependencyObject d) where T:DependencyObject{
+        if(d is T)yield return (T)d;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(d);i++)
+            foreach(var item in Descendants<T>(VisualTreeHelper.GetChild(d,i)))yield return item;
+    }
+    static void VerifyTrend(){
+        var ui=new Dashboard();var date=new DateTime(2026,12,17);
+        var v=new View{Current=new Log{Id="A",Account="test"},Date=date};
+        v.QuotaTrend=new Lazy<Dictionary<DateTime,List<double>>>(()=>new Dictionary<DateTime,List<double>>{
+            {date.AddDays(-6),new List<double>{0}}, {date.AddDays(-5),new List<double>{10}},
+            {date.AddDays(-3),new List<double>{54,15}}, {date.AddDays(-2),new List<double>{8}},
+            {date.AddDays(-1),new List<double>{2}}, {date,new List<double>{7}}});
+        Action layout=delegate{
+            ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
+        };
+        Func<string,Border> button=name=>Descendants<Border>(ui.Full)
+            .Single(b=>b.Focusable&&AutomationProperties.GetName(b)==name);
+        Action<string> click=name=>{
+            button(name).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+            layout();
+        };
+        ui.Render(v);ui.Go(6);layout();
+        Require(!v.QuotaTrend.IsValueCreated,"collapsed trend loaded history");
+        click("展开7 天消耗趋势");
+        Require(ReadLabels(ui.Full).Contains("69%")&&ReadLabels(ui.Full).Contains("今天 7%"),"daily values or date missing");
+        Require(Descendants<System.Windows.Shapes.Polyline>(ui.Full).Select(l=>l.Points.Count).SequenceEqual(new[]{2,4}),"line bridged missing data");
+        Require(Descendants<Border>(ui.Full).Any(b=>AutomationProperties.GetName(b).Contains("54% + 15%")),"missing cycle breakdown");
+        click("上周一至周日");ui.Render(v);layout();
+        Require(AutomationProperties.GetItemStatus(button("上周一至周日"))=="已选择","range lost during refresh");
+        click("含今天的近 7 天");click("收起7 天消耗趋势");
+        Require(!ReadLabels(ui.Full).Contains("69%"),"collapse failed");
+        click("展开7 天消耗趋势");ui.Go(0);ui.Go(6);layout();button("展开7 天消耗趋势");
+        click("展开7 天消耗趋势");ui.Render(new View{Current=new Log{Id="B",Account="other"},Date=date});layout();
+        click("展开7 天消耗趋势");
+        Require(ReadLabels(ui.Full).Contains("暂无额度记录")&&!ReadLabels(ui.Full).Contains("69%"),"empty account leaked history");
+        Console.WriteLine("PASS | collapsed trend / WPF toggles / gaps / tooltip / refresh / account change");
+    }
+    static Window TestWindow(double w,double h){
+        return new Window{Width=w,Height=h,Left=32,Top=32,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
+            ShowInTaskbar=false,ShowActivated=false,AllowsTransparency=true,Opacity=0,IsHitTestVisible=false};
+    }
+    static void AwaitControl(Func<bool> done,string message){
+        var elapsed=System.Diagnostics.Stopwatch.StartNew();
+        while(!done()&&elapsed.ElapsedMilliseconds<1600){
+            System.Windows.Forms.Application.DoEvents();Thread.Sleep(2);
+        }
+        Require(done(),message);
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetParent(IntPtr h);
+    void WaitForLayout(){
+        AwaitControl(delegate{
+            R rect;
+            var handle=StripHandle;
+            if(handle==IntPtr.Zero||!GetWindowRect(handle,out rect)||!IsWindowVisible(handle))return false;
+            return Math.Abs((rect.Left+rect.Right)*.5+1.5*ui.Pitch*dpi-dock.LastIcon)<=1&&
+                Math.Abs((rect.Top+rect.Bottom)*.5-dock.ModelMid)<=1&&
+                Math.Abs(rect.Width-Math.Min(4*ui.Pitch+2,3*ui.Pitch+20)*dpi)<=1.51;
+        },"child did not reach expected model coordinates");
+        Require(!win.IsVisible&&GetParent(StripHandle)==host&&GetAncestor(StripHandle,2)==host,"unembedded strip");
+        Require((StyleOf(StripHandle,-16).ToInt64()&0x40000000)!=0&&(StyleOf(StripHandle,-20).ToInt64()&8)==0,"expected non-topmost WS_CHILD");
+    }
+    void VerifyAnchor(){
+        // Use two invisible, non-activating windows belonging to the test
+        // process. Feed known model baselines to the release positioning code.
+        var foreground=GetForegroundWindow();
+        var frame=TestWindow(700,430);frame.Show();
+        host=new System.Windows.Interop.WindowInteropHelper(frame).Handle;hostPid=pid;
+        win=TestWindow(106,32);
+        hwnd=new System.Windows.Interop.WindowInteropHelper(win).EnsureHandle();
+        inline=new InlineControl(delegate{});
+        Position();Require(!CanShow(),"inline without a verified picker");
+        int n=0;IntPtr first=IntPtr.Zero;
+        foreach(int x in new[]{470,496,470})foreach(bool native in new[]{false,true,false}){
+            dock.Picker=lastFrame.Left+(int)Math.Round(x*dpi);
+            dock.LastIcon=Dock.LastCenter(dock.Picker,dpi,native);dock.Left=lastFrame.Left+(int)(110*dpi);
+            dock.ModelMid=lastFrame.Top+(int)Math.Round(335*dpi);aligned=true;nextAlign=DateTime.MaxValue;
+            PlaceStrip();Require(CanShow(),"anchor reacquisition");WaitForLayout();
+            if(first==IntPtr.Zero)first=StripHandle;
+            Require(first==StripHandle,"recreated child on motion");
+            R actual;GetWindowRect(first,out actual);
+            Require(actual.Right<=dock.Picker-(int)Math.Floor(9.6*dpi),"model button overlap");
+            var row=(Panel)ui.Mini.Child;
+            Require(row.Children.Count==4,"four model-adjacent icons");
+            for(int i=0;i<4;i++){
+                var b=(FrameworkElement)row.Children[i];
+                var pt=b.TranslatePoint(new Point(b.ActualWidth*.5,b.ActualHeight*.5),ui.Mini);
+                var center=new Point((actual.Left+actual.Right)*.5+(pt.X-ui.Mini.ActualWidth/2)*dpi,
+                    (actual.Top+actual.Bottom)*.5+(pt.Y-ui.Mini.ActualHeight/2)*dpi);
+                double expected=dock.LastIcon-(3-i)*ui.Pitch*dpi;
+                Require(Math.Abs(center.X-expected)<=1&&Math.Abs(center.Y-dock.ModelMid)<=1,"icon not aligned "+center+" expected "+expected+","+dock.ModelMid);
+                n++;
+            }
+            aligned=filter.Update(dock,null,aligned,false,dpi,timer.ElapsedMilliseconds+10000);
+            Position();Require(StripVisible&&CanShow(),"temporary tracking gap hid strip");
+        }
+        for(int i=0;i<100;i++){
+            frame.Width=i%2==0?530:700;frame.Left=32+(i%3)*18;frame.UpdateLayout();
+            Position();WaitForLayout();
+            Require(CanShow()&&StripVisible&&StripHandle==first,"host resize hid or recreated strip");
+        }
+        foreach(int pitch in new[]{26,18,14,10,8,12,26}){
+            dock.Left=dock.LastIcon-(int)Math.Ceiling((3.5*pitch+1)*dpi);
+            Position();WaitForLayout();
+            Require(ui.Inline&&ui.Pitch==pitch&&StripVisible&&((Panel)ui.Mini.Child).Children.Count==4,"narrow toolbar");
+        }
+        Require(first==StripHandle,"child handle changed");
+        Console.WriteLine("PASS | WS_CHILD / 100 moves and resizes / compact widths / 10s missing position / same HWND");
+        var signal=new ComposerPresence();
+        Require(!signal.Visible,"showed before verifying composer");
+        Require(signal.Observe(true,20,0)&&signal.Visible,"composer missing");
+        Require(!signal.Observe(false,19,10)&&signal.Visible,"flicker during layout");
+        Require(!signal.Observe(true,10,100)&&signal.Visible,"prompt hid strip");
+        Require(!signal.Observe(false,0,2500)&&signal.Visible,"incomplete UIA tree hid strip");
+        Require(!signal.Observe(false,25,2550)&&signal.Observe(false,26,2700)&&!signal.Visible,"missing composer");
+        Require(signal.Observe(true,12,2710)&&signal.Visible,"failed to return to chat");
+        for(int i=0;i<4;i++){
+            SettingsPage(true);PlaceStrip();
+            AwaitControl(()=>!IsWindow(first)&&StripHandle==IntPtr.Zero,"settings left a child behind");
+            Require(!CanShow()&&!win.IsVisible,"settings revived cached strip");
+            for(int j=0;j<10;j++)PlaceStrip();
+            Require(StripHandle==IntPtr.Zero,"settings repaint revived strip");
+            SettingsPage(false);PlaceStrip();WaitForLayout();first=StripHandle;
+        }
+        Console.WriteLine("PASS | no strip in settings, repeated refresh, return to chat / transient missing controls");
+        Require(GetForegroundWindow()==foreground,"anchor test changed focus");
+        Console.WriteLine("PASS | "+n+" WPF icon centres, model width / native ring at "+dpi+"x");
+        inline.Clear();AwaitControl(()=>!IsWindow(first),"orphan control");
+        inline.Dispose();
+        win.Close();frame.Close();
+    }
+    public void VerifyWindows(){
+        VerifyWeeklyQuota();
+        VerifyTrend();
+        var c=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
+        c.Refresh();ui=new Dashboard();ui.Render(c.Read("",DateTime.Now));ui.Fit(380);
+        InitHover();MakeWindow();fly.Opacity=0;
+        dpi=Math.Max(1,GetDpiForWindow(flyHandle)/96.0);
+        R bar=new R{Left=(int)(104*dpi),Top=(int)(540*dpi),Right=(int)(210*dpi),Bottom=(int)(573*dpi)};
+        IntPtr fg=GetForegroundWindow();
+        var p=new D.Point((int)(118*dpi),(int)(556*dpi)); InspectAt(p,bar);
+        Require(!fly.IsVisible,"early hover");
+        Thread.Sleep(270);
+        for(int i=0;i<4;i++){
+            p.X=(int)((118+26*i)*dpi);InspectAt(p,bar);fly.UpdateLayout();
+            R rect;GetWindowRect(flyHandle,out rect);
+            Require(shown==i+1&&fly.IsVisible,"card did not appear");
+            Require(GetForegroundWindow()==fg,"changed focus");
+            Require((StyleOf(flyHandle,-20).ToInt64()&0x08000000)!=0,"noactivate flag");
+            Require(Math.Abs(rect.Width-flyBounds.Width)<=1&&Math.Abs(rect.Height-flyBounds.Height)<=1,"size mismatch");
+            Require(rect.Bottom<=bar.Top,"position");
+            Console.WriteLine("card "+shown+" "+rect.Width+"x"+rect.Height+" above strip at "+dpi+"x, no activation");
+            InspectAt(new D.Point(p.X,(rect.Bottom+bar.Top)/2),bar);
+            Thread.Sleep(140);InspectAt(new D.Point(p.X,rect.Bottom-18),bar);
+            Require(shown==i+1,"card did not stay open");
+        }
+        InspectAt(new D.Point(5,5),bar);Thread.Sleep(136);InspectAt(new D.Point(5,5),bar);
+        Require(!fly.IsVisible&&shown==0,"did not dismiss");InspectAt(p,bar);
+        Require(fly.IsVisible&&shown==4,"warm reentry");
+        var models=ui.V.Choices.Where(l=>l.Model!="").GroupBy(l=>l.Model).Take(2).Select(group=>group.First().Id).ToArray();
+        foreach(var id in models.Concat(models.Reverse())){
+            var v=c.Read("",DateTime.Now,id);var l=v.Current;ui.Render(v);InspectAt(p,bar);fly.UpdateLayout();
+            string labels=ReadLabels(fly);
+            string name=l.Model.Replace("gpt-","GPT-").Replace("-astra"," Astra").Replace("-sol"," Sol").Replace("-luna"," Luna");
+            string cap=l.Window>=1000000?(l.Window/1e6).ToString("0.##")+"M":l.Window>=1000?(l.Window/1e3).ToString("0.#")+"K":l.Window.ToString();
+            Require(displayed==v&&shown==4&&labels.Contains(name)&&labels.Contains("当前对话"),"hover model did not update");
+            if(l.Window>0)Require(labels.Contains("/ "+cap+" tokens"),"hover window capacity did not update");
+            Console.WriteLine("PASS | rendered context hover {0} {1}",name,cap);
+        }
+        ui.Render(c.Read("",DateTime.Now,""));InspectAt(p,bar);fly.UpdateLayout();
+        Require(ReadLabels(fly).Contains("正在匹配")&&!ReadLabels(fly).Contains(" tokens"),"unmatched dialog retained old values");
+        Require(GetForegroundWindow()==fg,"context switch changed focus");
+        ClearHover();VerifyAnchor();fly.Close();Console.WriteLine("PASS | four popovers / switch / gap / dismissal / reentry");
+    }
+}
+class WindowChecks {
+    [STAThread] public static int Main(){
+        try{new Application();new Companion().VerifyWindows();return 0;}
+        catch(Exception e){Console.WriteLine(e);return 1;}
+    }
+}
+}
+#endif
+
