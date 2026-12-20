@@ -15,6 +15,41 @@ class Checks {
     static string Nav(int window,string route){
         return "info [electron-message-handler] IAB_LIFECYCLE received browser sidebar owner sync conversationId=client-new-thread:placeholder ownerRoutePath="+route+" windowId="+window+"\r\n";
     }
+    static void LogLocations(){
+        string local=Path.Combine(Path.GetTempPath(),"pulse-roots-"+Guid.NewGuid().ToString("N"));
+        string plain=Path.Combine(local,"Codex","Logs");
+        string cache=Path.Combine(local,"Packages","OpenAI.Codex_2p2nqsd0c76g0","LocalCache","Local","Codex","Logs","2026","12","19");
+        int pid=Process.GetCurrentProcess().Id;
+        string name="codex-desktop-test-"+pid+"-t0-i1-000000-0.log";
+        string a=Guid.NewGuid().ToString(),b=Guid.NewGuid().ToString();
+        string file=Path.Combine(cache,name);
+        Func<string> read=()=>new DesktopRoutes(null,local).Read(pid,501);
+        Directory.CreateDirectory(local);
+        try{
+            Check(read()=="","no logs means waiting");
+            Directory.CreateDirectory(cache);
+            File.WriteAllText(file,Nav(1,"/local/"+a));
+            var routes=new DesktopRoutes(null,local);
+            Check(routes.Read(pid,501)==a,"MSIX only");
+            File.AppendAllText(file,Nav(1,"/local/"+b));
+            Check(routes.Read(pid,501)==b,"MSIX incremental navigation");
+            Check(new DesktopRoutes(plain,local).Read(pid,501)=="","explicit root stays isolated");
+            Directory.CreateDirectory(plain);
+            File.WriteAllText(Path.Combine(plain,name),Nav(1,"/local/"+a));
+            Check(read()==b,"no replay from secondary root");
+            using(var locked=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.None))
+                Check(read()==a,"unreadable package log falls back");
+            File.Move(file,Path.Combine(cache,"codex-desktop-test-"+(pid+1)+"-t0-i1-000000-0.log"));
+            Check(read()==a,"ignore other PID in package cache");
+            Directory.Move(Path.Combine(local,"Packages"),Path.Combine(local,"offline"));
+            Check(read()==a,"classic directory only");
+            Console.WriteLine("PASS | MSIX / classic / both / unavailable / PID / explicit override / navigation");
+        }finally{
+            var temp=new DirectoryInfo(local);
+            if(temp.Parent.FullName.TrimEnd(Path.DirectorySeparatorChar)==Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar)
+                &&temp.Name.StartsWith("pulse-roots-",StringComparison.Ordinal))temp.Delete(true);
+        }
+    }
     public static void Navigation(){
         string dir=Path.Combine(Path.GetTempPath(),"pulse-nav-"+Guid.NewGuid().ToString("N")),d=Path.Combine(dir,"sessions");
         Directory.CreateDirectory(d);
@@ -26,7 +61,7 @@ class Checks {
             string start=Msg("task_started","\"model_context_window\":258400",1);
             string model=L("turn_context","\"model\":\"gpt-6.3-astra\"",2);
             File.WriteAllText(af,meta+start+model+Record("a1",9).Replace("gpt-test","gpt-6.3-astra"));
-            File.WriteAllText(bf,meta.Replace(a,b)+start.Replace("258400","475000")+model.Replace("6.3-astra","6.2-sol")+Record("b1",4).Replace("gpt-test","gpt-6.2-sol").Replace("100","270"));
+            File.WriteAllText(bf,meta.Replace(a,b).Replace("user","agent_created_thread")+start.Replace("258400","475000")+model.Replace("6.3-astra","6.2-sol")+Record("b1",4).Replace("gpt-test","gpt-6.2-sol").Replace("100","270"));
             string na=Nav(1,"/local/"+a),nb=Nav(1,"/local/"+b);
             File.WriteAllText(f,na+nb.TrimEnd());
             var c=new Catalog(dir);c.Refresh();var routes=new DesktopRoutes(dir);
@@ -204,7 +239,7 @@ class Checks {
     }
 #if CHECK
     static void Main(){
-        Tests();Navigation();InteractionChecks.Run();ForecastTests();TrendTests();
+        Tests();LogLocations();Navigation();InteractionChecks.Run();ForecastTests();TrendTests();
         var sw=Stopwatch.StartNew();var catalog=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
         catalog.Refresh();Report(catalog.Read("",DateTime.Now));Console.WriteLine("first scan ms "+sw.ElapsedMilliseconds);
         sw.Restart();for(int i=0;i<10;i++)catalog.Refresh();Console.WriteLine("poll ms "+sw.Elapsed.TotalMilliseconds/10);
