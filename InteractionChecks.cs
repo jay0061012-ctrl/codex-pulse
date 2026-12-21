@@ -14,6 +14,26 @@ internal static class InteractionChecks {
         h.Update(1400,0,false);Expect(h.Update(1750,2,false)==0,"cold after window");
         h.Reset();h.Update(1800,1,false);h.Update(1920,2,false);Expect(h.Update(2100,2,false)==0&&h.Update(2170,2,false)==2,"track intended item");
         h.Reset();h.Update(3000,1,false);h.Update(3040,0,false);Expect(!h.Tracking&&h.Update(4050,0,false)==0,"fast pass");
+        h.Reset();Expect(h.Update(4100,4,false,true)==4&&h.Update(4101,4,false,true)==4,"click shows just one card");
+        Expect(h.Update(4102,0,true)==4&&h.Update(4900,0,true)==4,"clicked card not held");
+        h.Update(5000,0,false);Expect(h.Update(5120,0,false)==0,"clicked card stuck open");
+        foreach(int side in new[]{-1,1})foreach(int pitch in new[]{8,14,26,28}){
+            var strip=new Rectangle(200-2*pitch,184,pitch*4,32);
+            var icon=new Rectangle(200-pitch,184,pitch,32);
+            var card=new Rectangle(36,side<0?76:224,328,100);
+            var origin=new Point(200-pitch/2,200);
+            h.Reset();
+            Expect(h.Track(0,origin,strip,pitch,icon,card,true)==2,"click without previous hover");
+            for(int i=1;i<=26;i++){
+                var pt=new Point(origin.X+i*2,200+i*side);
+                Expect(h.Track(32*i,pt,strip,pitch,icon,card)==2,"slow diagonal, side "+side+" pitch "+pitch+" step "+i);
+            }
+            var next=new Point(200+pitch/2,200);
+            Expect(h.Track(900,next,strip,pitch,icon,card)==3,"horizontal switch");
+            Expect(h.Track(901,origin,strip,pitch,icon,card,true)==2,"explicit switch");
+            next.Y+=side*5;
+            Expect(h.Track(902,next,strip,pitch,icon,card)==2&&h.Track(1000,next,strip,pitch,icon,card)==3,"settle over neighbour");
+        }
         int count=0;
         foreach(double dpi in new double[]{1,1.25,1.5,2,2.5,3})foreach(int x in new[]{12,424,1100})foreach(int y in new[]{38,190,736}){
             var area=new Rectangle(-1920,50,(int)(1240*dpi),(int)(800*dpi));
@@ -32,6 +52,13 @@ internal static class InteractionChecks {
             Expect(area.Contains(card)&&!card.IntersectsWith(slot),"bounded on monitor");
             int midX=slot.X+slot.Width/2, midY=card.Top<slot.Top?(slot.Top+card.Bottom)/2:(card.Top+slot.Bottom)/2;
             Expect(HoverState.Within(new Point(midX,midY),slot,card)&&!HoverState.Within(new Point(area.Left,midY),slot,card),"gap");
+            foreach(int target in new[]{card.Left+24,card.Right-24}){
+                int a=card.Top<slot.Top?slot.Top:slot.Bottom,b=card.Top<slot.Top?card.Bottom:card.Top;
+                for(int j=1;j<Math.Abs(b-a);j++){
+                    var pt=new Point(midX+(target-midX)*j/Math.Abs(b-a),a+Math.Sign(b-a)*j);
+                    Expect(HoverState.Within(pt,slot,card),"diagonal bridge to expand");
+                }
+            }
             count++;
         }
         Console.WriteLine("PASS | hover delay / quick pass / switch / leave / card hold / warm return / "+count+" scaled layouts and bridges");

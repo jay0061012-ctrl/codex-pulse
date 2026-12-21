@@ -48,12 +48,20 @@ internal partial class Dashboard {
         Grid g=new Grid();foreach(var e in elems){Grid.SetColumn(e,g.ColumnDefinitions.Count);g.ColumnDefinitions.Add(new ColumnDefinition());g.Children.Add(e);}return g;
     }
     static T Tip<T>(T e,string s) where T:FrameworkElement {e.ToolTip=s;ToolTipService.SetInitialShowDelay(e,320);ToolTipService.SetShowDuration(e,20000);return e;}
-    static Border ActionBox(UIElement child,Action go,string tip,string bg="#00000000",double x=4,double y=4,string hover="#303136"){
-        var b=Box(child,bg,8,x,y);b.Cursor=Cursors.Hand;Tip(b,tip);AutomationProperties.SetName(b,tip);b.Focusable=true;
+    // Keep the original appearance, but use ButtonBase's press, capture,
+    // cancellation and keyboard handling. A stray mouse-up cannot invoke it.
+    static readonly Lazy<ControlTemplate> ButtonSkin=new Lazy<ControlTemplate>(()=>(ControlTemplate)XamlReader.Parse(@"
+<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
+<Border CornerRadius='8' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}'>
+<ContentPresenter VerticalAlignment='Center' HorizontalAlignment='Stretch'/>
+</Border></ControlTemplate>"));
+    static Button ActionBox(UIElement child,Action go,string tip,string bg="#00000000",double x=4,double y=4,string hover="#303136"){
+        var b=new Button{Content=child,Template=ButtonSkin.Value,Background=C(bg),ClickMode=ClickMode.Release,
+            Padding=new Thickness(x,y,x,y),Cursor=Cursors.Hand,FocusVisualStyle=null};
+        Tip(b,tip);AutomationProperties.SetName(b,tip);
         b.MouseEnter+=(s,e)=>b.Background=C(hover);b.MouseLeave+=(s,e)=>b.Background=C(bg);
         b.GotKeyboardFocus+=(s,e)=>b.Background=C("#374863");b.LostKeyboardFocus+=(s,e)=>b.Background=C(bg);
-        b.MouseLeftButtonUp+=(s,e)=>{e.Handled=true;go();};
-        b.KeyDown+=(s,e)=>{if(e.Key==Key.Space||e.Key==Key.Enter){e.Handled=true;go();}};
+        b.Click+=(s,e)=>{e.Handled=true;go();};
         return b;
     }
     static Dictionary<string,string> paths=new Dictionary<string,string>{

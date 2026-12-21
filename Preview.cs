@@ -22,20 +22,20 @@ internal partial class Dashboard {
     }
 }
 class Preview {
-    static Border FindLink(DependencyObject root,string name){
-        Border b=root as Border;
-        if(b!=null&&b.Focusable&&AutomationProperties.GetName(b).Contains(name))return b;
+    static Button FindLink(DependencyObject root,string name){
+        Button b=root as Button;
+        if(b!=null&&AutomationProperties.GetName(b).Contains(name))return b;
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++){
-            Border hit=FindLink(VisualTreeHelper.GetChild(root,i),name);
+            Button hit=FindLink(VisualTreeHelper.GetChild(root,i),name);
             if(hit!=null)return hit;
         }
         return null;
     }
     static void Press(Dashboard ui,string name){
         ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
-        Border b=FindLink(ui.Full,name);
+        Button b=FindLink(ui.Full,name);
         Checks.Check(b!=null,"link "+name);
-        b.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+        b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
     static void Navigate(Dashboard ui){
         string[] labels={"","点击切换会话","查看本月每日用量","查看上下文与工具分布","面板设置","查看测速口径","查看额度记录","查看模型路由与子代理"};
@@ -105,9 +105,9 @@ class Preview {
             var hover=ui.Flyout(4);
             Png(hover,328,double.PositiveInfinity,"route-hover",2);
             int target=0;ui.Details=page=>target=page;
-            var link=FindLink(hover,"查看模型路由");
+            var link=FindLink(hover,"展开路由");
             Checks.Check(link!=null,"context hover routing link");
-            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+            link.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Checks.Check(target==7,"routing link target");
             ui.Go(7);Png(ui.Full,356,812,"route-example",2);
             Png(Dashboard.NoticeCard(view),328,double.PositiveInfinity,"route-notice",2);

@@ -97,14 +97,13 @@ internal partial class Companion {
         var flyout=panel.Flyout(4);
         flyout.Measure(new Size(328,750));flyout.Arrange(new Rect(0,0,328,750));flyout.UpdateLayout();
         Require(ReadLabels(flyout).Contains("100 轮"),"stale compact hover");
-        Require(Enumerable.Range(1,4).Select(panel.ClickPage).SequenceEqual(new[]{5,2,6,3}),"click destinations");
         v.Current.Context=900;panel.Render(v,false);Require(panel.Mini.Child!=pixels,"context ring stale");
         pixels=panel.Mini.Child;
         v.Guard=new ModelChoice(model,"persistent");panel.Render(v,false);
-        Require(panel.Mini.Child!=pixels&&panel.ClickPage(4)==7,"click preference");
+        Require(panel.Mini.Child!=pixels&&v.PreferenceDiffers,"preflight marker");
         pixels=panel.Mini.Child;
         v.Current.Route.Response("gpt-6.2-sol",2);panel.Render(v,false);
-        Require(v.Alert&&panel.Mini.Child!=pixels&&panel.ClickPage(4)==7,"real alert priority");
+        Require(v.Alert&&panel.Mini.Child!=pixels,"real alert priority");
         v.Quota=new Limits(null,1);
         var q=new WindowLimit{Minutes=10080,Remaining=54};v.Quota.Values.Add(q);panel.Render(v,false);
         pixels=panel.Mini.Child;q.Reset=1;panel.Render(v,false);
@@ -204,10 +203,10 @@ internal partial class Companion {
         Action layout=delegate{
             ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
         };
-        Func<string,Border> button=name=>Descendants<Border>(ui.Full)
+        Func<string,Button> button=name=>Descendants<Button>(ui.Full)
             .Single(b=>b.Focusable&&AutomationProperties.GetName(b)==name);
         Action<string> click=name=>{
-            button(name).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+            button(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             layout();
         };
         ui.Render(v);ui.Go(6);layout();
@@ -246,25 +245,59 @@ internal partial class Companion {
     static extern IntPtr GetParent(IntPtr h);
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool PostMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
+    [DllImport("user32.dll")]static extern IntPtr SendMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
+    void VerifyMovableStrip(){
+        var other=new Companion{ui=new Dashboard{Follow=false},win=TestWindow(124,33)};
+        other.hwnd=new System.Windows.Interop.WindowInteropHelper(other.win).Handle;
+        other.InitHover();other.Bind();
+        try{
+            Require(other.hwnd!=IntPtr.Zero&&Pid(other.hwnd)==pid,"movable test handle");
+            var value=SendMessage(other.hwnd,0x21,other.hwnd,new IntPtr((0x201<<16)|1));
+            Require(value.ToInt32()==3,"movable strip can activate");
+            bool handled=false;other.open=true;
+            other.StripActivation(other.hwnd,0x21,IntPtr.Zero,IntPtr.Zero,ref handled);
+            Require(!handled,"expanded dashboard could not take focus");
+        }finally{other.shutdown=true;other.win.Close();}
+        Console.WriteLine("PASS | movable strip declines activation, expanded window retains normal activation");
+    }
     void VerifyClicks(){
         IntPtr handle=StripHandle;R r;
         Require(Pid(handle)==pid&&GetParent(handle)==host&&Pid(host)==pid,"test windows only");
         Require(GetWindowRect(handle,out r),"click test bounds");
-        var old=ui.Details;int requested=0;
-        ui.Details=page=>requested=page;
+        // Drive the child with synthetic coordinates, never the user's cursor.
+        var interval=pointer.Interval;pointer.Interval=TimeSpan.FromMinutes(1);
+        var old=ui.Details;var requests=new List<int>();
+        ui.Details=requests.Add;
         try{
-            ui.Render(new View{Current=new Log()},false);
-            int[] pages={5,2,6,3};
-            for(int i=0;i<4;i++){
-                int x=(int)Math.Round(r.Width*.5+(i-1.5)*ui.Pitch*dpi);
+            var choice=new ModelChoice("gpt-6.3-astra","max");
+            var turn=new TurnRoute{Context=choice};turn.Response(choice.Model,1);
+            var normal=new View{Picker=choice,Current=new Log{Route=turn}};
+            var pref=new View{Picker=choice,Guard=new ModelChoice(choice.Model,"persistent"),Current=normal.Current};
+            var mismatch=new View{Before=new ModelChoice("gpt-6.2-sol","max"),Current=normal.Current};
+            Require(pref.PreferenceDiffers&&!pref.Alert&&mismatch.Alert,"invalid alert fixtures");
+            foreach(var view in new[]{normal,pref,mismatch,new View{Desktop=true}})
+            for(int i=1;i<=4;i++){
+                ClearHover();ui.Render(view,false);requests.Clear();
+                int x=(int)Math.Round(r.Width*.5+(i-2.5)*ui.Pitch*dpi);
                 var xy=new IntPtr(x|((r.Height/2)<<16));
-                requested=0;
                 Require(PostMessage(handle,0x201,new IntPtr(1),xy)&&PostMessage(handle,0x202,IntPtr.Zero,xy),"post click");
-                AwaitControl(()=>requested!=0,"no click delivered");
-                Require(requested==pages[i],"native click wrong target");
+                AwaitControl(()=>shown==i||requests.Count!=0,"no card after click");
+                Require(shown==i&&fly.IsVisible&&!open&&pointer.IsEnabled&&requests.Count==0,"icon skipped the basic card");
+                fly.UpdateLayout();
+                var buttons=Descendants<Button>(fly).Where(b=>AutomationProperties.GetName(b).StartsWith("展开")).ToArray();
+                Require(buttons.Length==(i==4?2:1),"wrong expand controls");
+                foreach(var b in buttons){
+                    Require(b.ClickMode==ClickMode.Release&&b.ActualHeight>=28&&b.ActualWidth>60,"expand hit target");
+                    b.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+                    Require(requests.Count==0,"stray release opened details");
+                    b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    int dest=AutomationProperties.GetName(b)=="展开路由"?7:view.Current==null?1:new[]{0,5,2,6,3}[i];
+                    Require(requests.Count==1&&requests[0]==dest,"expand wrong target");
+                    requests.Clear();
+                }
             }
-        }finally{ui.Details=old;}
-        Console.WriteLine("PASS | all four native clicks on the test process's own child window");
+        }finally{ClearHover();pointer.Interval=interval;ui.Details=old;}
+        Console.WriteLine("PASS | 16 native clicks open only basic cards, explicit expand targets, stray releases ignored");
     }
     void WaitForLayout(){
         AwaitControl(delegate{
@@ -411,6 +444,7 @@ internal partial class Companion {
         VerifyLocalPicker();
         VerifyPersistent();
         VerifyCompact();
+        VerifyMovableStrip();
         VerifyStatusBars();
         VerifyWeeklyQuota();
         VerifyTrend();
@@ -480,7 +514,7 @@ class WindowChecks {
     }
     [STAThread] public static int Main(){
         try{RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
-            new Application();new Companion().VerifyWindows();return 0;}
+            new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};new Companion().VerifyWindows();return 0;}
         catch(Exception e){Console.WriteLine(e);return 1;}
     }
 }

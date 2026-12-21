@@ -75,7 +75,7 @@ internal partial class Dashboard {
         return Box(Col(Pair(Row(Icon(alert?"warning":"target",16,tone),Margin(Txt(alert?"路由检测":"发送前提醒",14,tone,true),6)),hint),
             Margin(Note(NoticeText(v),13,Text),0,6)),Card,12,14,12,alert?"#884A52":"#795832");
     }
-    Border RoutingLink(bool hover){
+    FrameworkElement RoutingLink(bool hover){
         int pending=V.Agents.Count(x=>x.Pending);
         string status=Summary(V,pending);
         int total=V.Agents.Count(x=>x.Current||x.Running);
@@ -83,7 +83,7 @@ internal partial class Dashboard {
         string color=V.Alert?Red:V.PreferenceDiffers?Amber:pending>0?Blue:V.MainRoute!=null&&V.MainRoute.Verified?Green:Sub;
         string name=hover?"模型路由":"模型路由与子代理";
         var first=Pair(Row(Icon(V.Alert?"warning":"route",16,V.Alert?Red:Blue),Margin(Txt(name,13,Text,true),6)),
-            Row(Txt(status,12,color,true),Margin(Icon("right",13,color),4)));
+            Row(Txt(status,12,color,true),hover?null:Margin(Icon("right",13,color),4)));
         var content=Col(first);
         if(hover){
             var config=V.MainRoute==null?ModelChoice.Empty:V.MainRoute.Turn.Config;
@@ -91,11 +91,9 @@ internal partial class Dashboard {
                 Col(Txt("运行模式",12,Dim),Margin(Txt(ModeName(config),13,Text,true),0,2)),
                 Col(Txt("固定思考强度",12,Dim),Margin(Txt(FixedEffort(config),13,Text,true),0,2)),
                 Col(Txt("子代理运行中",12,Dim),Margin(Txt(live+" / "+total,13,Text,true),0,2))),0,8));
+            return Margin(Box(content,V.Alert?RedBg:Muted,8,9,8),0,10);
         }
-        var link=ActionBox(content,()=>{if(hover)Details(7);else Go(7);},"查看模型路由与子代理",
-            V.Alert?RedBg:hover?Muted:Card,hover?9:12,hover?8:10);
-        if(hover)link.ToolTip=null;
-        return Margin(link,0,hover?10:0,0,hover?0:8);
+        return Margin(ActionBox(content,()=>Go(7),"查看模型路由与子代理",V.Alert?RedBg:Card,12,10),0,0,0,8);
     }
     static Grid Evidence(string label,string value,string tone=Text,bool persistentAlias=false){
         var right=Txt(value,12,tone,true);right.MaxWidth=202;
@@ -160,7 +158,7 @@ internal partial class Dashboard {
         AddAgents(c);
         c.Children.Add(Margin(Note("模型按本机响应记录核对。模式与固定强度来自配置，无法验证后端算力或阻止改派。子代理按各自的派发配置核对。"),4,2,4,10));
     }
-    Border FilterButton(int index,string label){
+    Button FilterButton(int index,string label){
         bool active=agentFilter==index;
         var text=Txt(label,12,active?Blue:Sub,true);text.HorizontalAlignment=HorizontalAlignment.Center;
         var b=ActionBox(text,()=>{agentFilter=index;agentPage=0;Render(V);},"子代理筛选 · "+label,active?"#28364B":Card,2,6);

@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.9.6.0")]
+[assembly: AssemblyVersion("2.9.7.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -222,8 +222,12 @@ internal partial class Companion {
         return GetWindowRect(StripHandle,out r)?HoverState.ChipAt(pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),ui.Pitch*dpi):0;
     }
     void FinishClick(D.Point pt){
-        int start=downChip;downChip=0;
-        if(HoverState.Clicked(start,ChipAt(pt),down,pt,dpi))ui.Details(ui.ClickPage(start));
+        int start=downChip;downChip=0;R r;
+        if(!StripVisible||!GetWindowRect(StripHandle,out r))return;
+        int end=HoverState.ChipAt(pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),ui.Pitch*dpi);
+        if(!HoverState.Clicked(start,end,down,pt,dpi))return;
+        // A click only skips the initial hover delay, including on an alert.
+        pointer.Start();InspectAt(pt,r,true);
     }
     void InlineMouse(int msg,D.Point pt){
         if(msg==0x200&&Interlocked.Exchange(ref mousePending,1)!=0)return;
@@ -520,6 +524,8 @@ internal partial class Companion {
             SettingsPage(settings);
             if(v!=null){
                 bool navigation=route!=appliedRoute||activePool!=pool||draft!=inDraft;
+                // Keep a pressed button (or scrollbar thumb) alive until release.
+                if(!navigation&&open&&win.IsMouseCaptureWithin){dirty=true;return;}
                 if(navigation){
                     ClearHover();filter.Clear();nextAlign=DateTime.MinValue;
                     // Only a confirmed new-chat composer can carry a sample
@@ -570,7 +576,13 @@ internal partial class Companion {
         menu.Items.Add("退出",null,(s,e)=>Quit());
         menu.Opened+=(s,e)=>{menuUp=true;ClearHover();};menu.Closed+=(s,e)=>menuUp=false;
     }
+    IntPtr StripActivation(IntPtr h,int msg,IntPtr w,IntPtr l,ref bool handled){
+        // WM_MOUSEACTIVATE: only the movable strip should return MA_NOACTIVATE.
+        if(msg==0x21&&!open){handled=true;return new IntPtr(3);}
+        return IntPtr.Zero;
+    }
     void Bind(){
+        HwndSource.FromHwnd(hwnd).AddHook(StripActivation);
         ui.SetGuard=ChangeGuard;
         ui.ReadStartupOptions=ReadStartupOptions;
         ui.Exit=Quit;ui.Collapse=()=>SetOpen(false,false);
@@ -601,7 +613,14 @@ internal partial class Companion {
             else{D.Point pt;if(GetCursorPos(out pt))FinishClick(pt);}
         };
         ui.Mini.LostMouseCapture+=(s,e)=>{pressed=false;};
-        ui.Mini.KeyDown+=(s,e)=>{if(e.Key==Key.Enter||e.Key==Key.Space)SetOpen(true,true);};
+        ui.Mini.KeyDown+=(s,e)=>{
+            if(e.Key!=Key.Enter&&e.Key!=Key.Space)return;
+            e.Handled=true;
+            D.Point pt;R r;
+            if(!open&&StripVisible&&GetCursorPos(out pt)&&GetWindowRect(StripHandle,out r)&&ChipAt(pt)>0){
+                pointer.Start();InspectAt(pt,r,true);
+            }
+        };
     }
     public void Run(EventWaitHandle signal,bool background){
         wake=signal;

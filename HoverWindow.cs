@@ -58,12 +58,13 @@ internal partial class Companion {
         if(!GetCursorPos(out pt)||!GetWindowRect(StripHandle,out r)){ClearHover();return;}
         InspectAt(pt,r);
     }
-    void InspectAt(D.Point pt,R r){
+    void InspectAt(D.Point pt,R r,bool clicked=false){
+        // A live snapshot must not replace an Expand button between down and up.
+        if(shown>0&&fly.IsMouseCaptureWithin)return;
         double stride=ui.Pitch*dpi;
         double origin=(r.Left+r.Right)*.5-stride*2;
-        int chip=HoverState.ChipAt(pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),stride);
-        bool over=shown>0&&HoverState.Within(pt,focusSlot,flyBounds);
-        int id=hover.Update(timer.ElapsedMilliseconds,chip,over);
+        int id=hover.Track(timer.ElapsedMilliseconds,pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),
+            stride,focusSlot,flyBounds,clicked);
         if(id==0){
             HideCard();
             if(!hover.Tracking)pointer.Stop();
