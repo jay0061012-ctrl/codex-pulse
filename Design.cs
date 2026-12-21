@@ -141,7 +141,7 @@ internal partial class Dashboard {
         return Tip(canvas,"最近 "+a.Length+" 个可估算的请求 · "+Rate(min)+" – "+Rate(max)+" tok/s");
     }
 
-    static readonly ControlTemplate ScrollSkin=(ControlTemplate)XamlReader.Parse(@"
+    static readonly Lazy<ControlTemplate> ScrollSkin=new Lazy<ControlTemplate>(()=>(ControlTemplate)XamlReader.Parse(@"
 <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='{x:Type ScrollViewer}'>
 <Grid><ScrollContentPresenter x:Name='PART_ScrollContentPresenter' Margin='0,0,6,0' Content='{TemplateBinding Content}' CanContentScroll='False'/>
 <ScrollBar Name='PART_VerticalScrollBar' MinWidth='0' MaxWidth='4' HorizontalAlignment='Right' Orientation='Vertical' Width='4' Value='{TemplateBinding VerticalOffset}' Maximum='{TemplateBinding ScrollableHeight}' ViewportSize='{TemplateBinding ViewportHeight}' Visibility='{TemplateBinding ComputedVerticalScrollBarVisibility}'>
@@ -149,7 +149,7 @@ internal partial class Dashboard {
 <Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0'/></Track.DecreaseRepeatButton>
 <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='{x:Type Thumb}'><Border Background='#434650' CornerRadius='3'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
 <Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0'/></Track.IncreaseRepeatButton>
-</Track></ControlTemplate></ScrollBar.Template></ScrollBar></Grid></ControlTemplate>");
+</Track></ControlTemplate></ScrollBar.Template></ScrollBar></Grid></ControlTemplate>"));
 }
 }
 

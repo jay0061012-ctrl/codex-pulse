@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.9.5.0")]
+[assembly: AssemblyVersion("2.9.6.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -127,6 +127,9 @@ internal partial class Companion {
             if(p.Length>=5)ui.Follow=p[4]=="1";
             if(ui.Follow){ui.Bottom=false;dx=dy=0;}
         }catch{}
+    }
+    void ReadStartupOptions(){
+        ui.AutoStart=false;
         try{
             using(var k=Registry.CurrentUser.OpenSubKey(RunKey))ui.AutoStart=k!=null&&Convert.ToString(k.GetValue("CodexPulse")).IndexOf(exe,StringComparison.OrdinalIgnoreCase)>=0;
         }catch{}
@@ -227,7 +230,7 @@ internal partial class Companion {
         win.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(delegate{
             if(msg==0x200)Interlocked.Exchange(ref mousePending,0);
             if(shutdown||!ui.Follow||open||menuUp||!StripVisible)return;
-            if(msg==0x205){menu.Show(Forms.Cursor.Position);return;}
+            if(msg==0x205){ShowMenu();return;}
             if(msg==0x201){down=pt;downChip=ChipAt(pt);return;}
             if(msg==0x202){FinishClick(pt);return;}
             if(!pointer.IsEnabled){pointer.Start();Inspect();}
@@ -546,7 +549,11 @@ internal partial class Companion {
         if(shutdown)return;
         shutdown=true;if(foregroundHook!=IntPtr.Zero)UnhookWinEvent(foregroundHook);
         if(tracker!=null)tracker.Dispose();heart.Stop();ClearHover();if(inline!=null)inline.Dispose();
-        if(fly!=null)fly.Close();if(notice!=null)notice.Close();menu.Dispose();win.Close();Application.Current.Shutdown();
+        if(fly!=null)fly.Close();if(notice!=null)notice.Close();if(menu!=null)menu.Dispose();win.Close();Application.Current.Shutdown();
+    }
+    void ShowMenu(){
+        if(menu==null)BuildMenu();
+        menu.Show(Forms.Cursor.Position);
     }
     void BuildMenu(){
         menu=new Forms.ContextMenuStrip();menu.Font=new D.Font("Microsoft YaHei UI",9);
@@ -565,6 +572,7 @@ internal partial class Companion {
     }
     void Bind(){
         ui.SetGuard=ChangeGuard;
+        ui.ReadStartupOptions=ReadStartupOptions;
         ui.Exit=Quit;ui.Collapse=()=>SetOpen(false,false);
         ui.TogglePin=()=>{ui.Pinned=!ui.Pinned;Save();ui.Render(ui.V);};
         ui.SwitchMode=()=>{ui.Bottom=!ui.Bottom;ResetLocation();};
@@ -576,7 +584,7 @@ internal partial class Companion {
         };
         win.KeyDown+=(s,e)=>{if(e.Key==Key.Escape){if(ui.Page==0)ui.Collapse();else ui.Go(0);e.Handled=true;}};
         win.Closing+=(s,e)=>{if(!shutdown){e.Cancel=true;ui.Collapse();}};
-        ui.Mini.MouseRightButtonUp+=(s,e)=>{e.Handled=true;menu.Show(Forms.Cursor.Position);};
+        ui.Mini.MouseRightButtonUp+=(s,e)=>{e.Handled=true;ShowMenu();};
         ui.Mini.MouseLeftButtonDown+=(s,e)=>{
             GetCursorPos(out down);downChip=ChipAt(down);oldx=dx;oldy=dy;pressed=true;dragging=false;ui.Mini.CaptureMouse();e.Handled=true;
         };
@@ -613,7 +621,7 @@ internal partial class Companion {
             }
         };
         foregroundHook=SetWinEventHook(3,3,IntPtr.Zero,foregroundEvent,0,0,0);
-        InitHover();Bind();BuildMenu();
+        InitHover();Bind();
         IntPtr fg=GetForegroundWindow();Locate(fg);
         open=false;win.Content=ui.Follow?null:ui.Mini;
         win.Title=AppName+" · 状态条";
@@ -636,6 +644,8 @@ internal partial class Companion {
             bool bg=args.Contains("--tray")||args.Contains("--background")||args.Contains("--with-codex");
             if(!first){if(!bg)signal.Set();return;}
             try{
+                // Limit this policy to Pulse. The host keeps its own renderer.
+                RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
                 var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                 var instance=new Companion{launchedWithCodex=args.Contains("--with-codex"),exitAfter=DateTime.UtcNow.AddSeconds(90)};
                 instance.Run(signal,bg);

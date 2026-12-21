@@ -12,6 +12,9 @@ using System.Threading;
 using System.Runtime.InteropServices;
 using D=System.Drawing;
 namespace Pulse {
+internal partial class Dashboard {
+    internal bool PanelBuilt {get{return full!=null;}}
+}
 internal partial class Companion {
     private static void Require(bool ok,string message){if(!ok)throw new Exception(message);}
     private static string ReadLabels(DependencyObject d){
@@ -72,7 +75,18 @@ internal partial class Companion {
         var choice=new ModelChoice(model,"max");
         var route=new TurnRoute{Context=choice};route.Response(model,1);
         var v=new View{Current=new Log{Model=model,Route=route,Window=1000,Context=100,Id="main"},Picker=choice};
-        panel.Render(v);panel.Fit(380);panel.Go(7);panel.Render(v,false);
+        int reads=0;
+        panel.ReadStartupOptions=()=>reads++;
+        panel.Render(v,false);panel.Fit(380);
+        Require(!panel.PanelBuilt&&reads==0,"compact startup created the dashboard or read startup options");
+        panel.Go(7);
+        Require(panel.PanelBuilt&&reads==0,"opening routes read startup options");
+        panel.Go(4);panel.Render(v);
+        Require(reads==1,"refresh re-read startup options");
+        panel.Go(0);panel.Go(4);
+        Require(reads==2,"reopening settings missed startup options");
+        panel.Go(7);panel.Render(v,false);
+        Console.WriteLine("PASS | compact startup defers the dashboard and reads startup options only on entering settings");
         var pixels=panel.Mini.Child;
         for(int i=1;i<=100;i++){
             var next=new View{Current=v.Current.Snapshot(),Picker=choice};next.Current.Turns=i;
@@ -465,7 +479,8 @@ class WindowChecks {
         Array.Clear(pixels,0,pixels.Length);
     }
     [STAThread] public static int Main(){
-        try{new Application();new Companion().VerifyWindows();return 0;}
+        try{RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
+            new Application();new Companion().VerifyWindows();return 0;}
         catch(Exception e){Console.WriteLine(e);return 1;}
     }
 }

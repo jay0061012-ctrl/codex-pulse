@@ -133,6 +133,7 @@ class Preview {
     }
     [STAThread] static void Main(){
         try{
+            RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
             var app=new Application();var reader=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
             reader.Refresh();var v=reader.Read("",DateTime.Now);
             foreach(var process in System.Diagnostics.Process.GetProcessesByName("ChatGPT"))using(process){
