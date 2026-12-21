@@ -284,6 +284,7 @@ internal partial class Companion {
                 AwaitControl(()=>shown==i||requests.Count!=0,"no card after click");
                 Require(shown==i&&fly.IsVisible&&!open&&pointer.IsEnabled&&requests.Count==0,"icon skipped the basic card");
                 fly.UpdateLayout();
+                if(view.Current==null)Require(ReadLabels(fly).Contains(new[]{"生成速度","用量与缓存","剩余额度","上下文窗口"}[i-1]),"unidentified loading card");
                 var buttons=Descendants<Button>(fly).Where(b=>AutomationProperties.GetName(b).StartsWith("展开")).ToArray();
                 Require(buttons.Length==(i==4?2:1),"wrong expand controls");
                 foreach(var b in buttons){
@@ -298,6 +299,70 @@ internal partial class Companion {
             }
         }finally{ClearHover();pointer.Interval=interval;ui.Details=old;}
         Console.WriteLine("PASS | 16 native clicks open only basic cards, explicit expand targets, stray releases ignored");
+    }
+    void VerifyMovingClicks(){
+        var handle=StripHandle;
+        Require(Pid(handle)==pid&&GetParent(handle)==host&&Pid(host)==pid,"local click test only");
+        var interval=pointer.Interval;pointer.Interval=TimeSpan.FromMinutes(1);
+        var callback=ui.Details;int details=0;
+        ui.Details=page=>details++;
+        Action<int> layout=pitch=>{
+            dock.Left=dock.LastIcon-(int)Math.Ceiling((3.5*pitch+1)*dpi);
+            Position();WaitForLayout();
+            Require(StripHandle==handle&&ui.Pitch==pitch,"unexpected layout during click");
+        };
+        Func<int,D.Point> center=i=>{
+            R r;Require(GetWindowRect(handle,out r),"test strip vanished");
+            return new D.Point(r.Left+(int)Math.Round(r.Width*.5+(i-2.5)*ui.Pitch*dpi),r.Top+r.Height/2);
+        };
+        Action<int,D.Point> send=(msg,pt)=>{
+            R r;Require(GetWindowRect(handle,out r)&&Pid(handle)==pid,"unexpected native child");
+            // Signed client coordinates also cover a release beyond the resized left edge.
+            if(msg==0x1f||msg==0x215){SendMessage(handle,msg,IntPtr.Zero,IntPtr.Zero);return;}
+            var xy=new IntPtr(((pt.X-r.Left)&65535)|((pt.Y-r.Top)<<16));
+            SendMessage(handle,msg,new IntPtr(msg==0x202?0:1),xy);
+        };
+        Action<int> check=i=>{
+            AwaitControl(()=>shown==i||details!=0,"missed basic card "+i);
+            Require(fly.IsVisible&&shown==i&&details==0,"wrong basic card "+i);
+        };
+        try{
+            ui.Render(new View{Current=new Log{Id="movement",Model="gpt-6.3-astra"}},false);
+            foreach(var mode in new[]{"normal","resize","jitter","expanded","pinned","double"})
+            for(int i=1;i<=4;i++){
+                ClearHover();layout(26);
+                var pt=center(i);
+                ui.Pinned=mode=="pinned";
+                if(mode=="expanded"||ui.Pinned)SetOpen(true,false,2);
+                send(mode=="double"?0x203:0x201,pt);
+                if(mode=="resize")layout(20);
+                if(mode=="jitter")pt.Offset((int)Math.Round(2.4*dpi),(int)Math.Round(2.4*dpi));
+                send(0x202,pt);check(i);
+                R bounds;GetWindowRect(handle,out bounds);
+                InspectAt(pt,bounds);
+                Require(shown==i&&open==ui.Pinned,"layout or pin changed the selected card");
+                if(open)SetOpen(false,false);
+            }
+            // Rapid alternation and a second click on the visible card.
+            for(int n=0;n<20;n++){
+                int i=n%2+1;var pt=center(i);
+                send(0x201,pt);send(0x202,pt);check(i);
+                send(0x203,pt);send(0x202,pt);
+                win.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background,new Action(delegate{}));
+                Require(shown==i&&details==0&&!open,"repeat skipped or expanded");
+            }
+            ClearHover();var first=center(1);
+            send(0x201,first);send(0x200,center(2));send(0x202,first);
+            send(0x201,first);send(0x1f,first);send(0x202,first);
+            send(0x201,first);send(0x215,D.Point.Empty);send(0x202,first);
+            send(0x201,first);send(0x202,center(2));
+            win.Dispatcher.Invoke(System.Windows.Threading.DispatcherPriority.Background,new Action(delegate{}));
+            Require(shown==0&&!open&&details==0,"drag, crossing or cancelled press opened a card");
+        }finally{
+            ClearHover();ui.Pinned=false;if(open)SetOpen(false,false);
+            pointer.Interval=interval;ui.Details=callback;
+        }
+        Console.WriteLine("PASS | 24 clicks across resize, jitter, dashboard, pin and double click / 40 rapid speed and usage clicks / cancellation");
     }
     void WaitForLayout(){
         AwaitControl(delegate{
@@ -365,6 +430,7 @@ internal partial class Companion {
         }
         Require(first==StripHandle,"child handle changed");
         VerifyClicks();
+        VerifyMovingClicks();
         Console.WriteLine("PASS | WS_CHILD / 100 moves and resizes / compact widths / 10s missing position / same HWND");
         var signal=new ComposerPresence();
         Require(!signal.Visible,"showed before verifying composer");

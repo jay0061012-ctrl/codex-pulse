@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.9.7.0")]
+[assembly: AssemblyVersion("2.9.8.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -227,16 +227,24 @@ internal partial class Companion {
         int end=HoverState.ChipAt(pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),ui.Pitch*dpi);
         if(!HoverState.Clicked(start,end,down,pt,dpi))return;
         // A click only skips the initial hover delay, including on an alert.
-        pointer.Start();InspectAt(pt,r,true);
+        pointer.Start();InspectAt(pt,r,start);
     }
-    void InlineMouse(int msg,D.Point pt){
+    void InlineMouse(IntPtr sender,int msg,D.Point pt,int clickedChip){
         if(msg==0x200&&Interlocked.Exchange(ref mousePending,1)!=0)return;
         win.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(delegate{
             if(msg==0x200)Interlocked.Exchange(ref mousePending,0);
-            if(shutdown||!ui.Follow||open||menuUp||!StripVisible)return;
+            if(shutdown||!ui.Follow||menuUp||sender!=StripHandle||!StripVisible||inSettings)return;
+            if(msg==0x202){
+                // Embedded icons remain visible beside an expanded dashboard.
+                // Keep a pinned dashboard, otherwise return to the basic card.
+                if(!HostVisible()||GetAncestor(sender,2)!=host)return;
+                if(open&&!ui.Pinned)SetOpen(false,false);
+                R r;if(!GetWindowRect(sender,out r))return;
+                pointer.Start();InspectAt(pt,r,clickedChip);
+                return;
+            }
+            if(open)return;
             if(msg==0x205){ShowMenu();return;}
-            if(msg==0x201){down=pt;downChip=ChipAt(pt);return;}
-            if(msg==0x202){FinishClick(pt);return;}
             if(!pointer.IsEnabled){pointer.Start();Inspect();}
         }));
     }
@@ -617,8 +625,9 @@ internal partial class Companion {
             if(e.Key!=Key.Enter&&e.Key!=Key.Space)return;
             e.Handled=true;
             D.Point pt;R r;
-            if(!open&&StripVisible&&GetCursorPos(out pt)&&GetWindowRect(StripHandle,out r)&&ChipAt(pt)>0){
-                pointer.Start();InspectAt(pt,r,true);
+            if(!open&&StripVisible&&GetCursorPos(out pt)&&GetWindowRect(StripHandle,out r)){
+                int chip=ChipAt(pt);
+                if(chip>0){pointer.Start();InspectAt(pt,r,chip);}
             }
         };
     }

@@ -23,16 +23,31 @@ internal static class InteractionChecks {
             var card=new Rectangle(36,side<0?76:224,328,100);
             var origin=new Point(200-pitch/2,200);
             h.Reset();
-            Expect(h.Track(0,origin,strip,pitch,icon,card,true)==2,"click without previous hover");
+            Expect(h.Track(0,origin,strip,pitch,icon,card,2)==2,"click without previous hover");
             for(int i=1;i<=26;i++){
                 var pt=new Point(origin.X+i*2,200+i*side);
                 Expect(h.Track(32*i,pt,strip,pitch,icon,card)==2,"slow diagonal, side "+side+" pitch "+pitch+" step "+i);
             }
             var next=new Point(200+pitch/2,200);
             Expect(h.Track(900,next,strip,pitch,icon,card)==3,"horizontal switch");
-            Expect(h.Track(901,origin,strip,pitch,icon,card,true)==2,"explicit switch");
+            Expect(h.Track(901,origin,strip,pitch,icon,card,2)==2,"explicit switch");
             next.Y+=side*5;
             Expect(h.Track(902,next,strip,pitch,icon,card)==2&&h.Track(1000,next,strip,pitch,icon,card)==3,"settle over neighbour");
+        }
+        // Travelling from the lower half through a neighbour toward Expand
+        // must not replace speed and usage with quota and context.
+        foreach(int side in new[]{-1,1})for(int i=1;i<=4;i++){
+            int x=222+(i-1)*26;
+            var strip=new Rectangle(212,484,98,32);
+            var slot=new Rectangle(x-13,484,26,32);
+            var card=new Rectangle(x-164,side<0?176:524,328,300);
+            h.Reset();
+            var origin=new Point(x,500-side*8);
+            Expect(h.Track(0,origin,strip,26,slot,card,i)==i,"diagonal start");
+            for(int j=0;j<=5;j++){
+                var pt=new Point(x+40+j*10,500+side*j*12);
+                Expect(h.Track(16*(j+1),pt,strip,26,slot,card)==i,"crossing adjacent icons switched card "+i);
+            }
         }
         int count=0;
         foreach(double dpi in new double[]{1,1.25,1.5,2,2.5,3})foreach(int x in new[]{12,424,1100})foreach(int y in new[]{38,190,736}){
@@ -61,7 +76,7 @@ internal static class InteractionChecks {
             }
             count++;
         }
-        Console.WriteLine("PASS | hover delay / quick pass / switch / leave / card hold / warm return / "+count+" scaled layouts and bridges");
+        Console.WriteLine("PASS | hover delay / quick pass / switch / leave / card hold / warm return / "+count+" scaled layouts and bridges / fast and slow diagonals");
     }
 #if HOVER_ONLY
     static void Main(){Run();}

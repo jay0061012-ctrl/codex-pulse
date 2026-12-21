@@ -26,10 +26,17 @@ internal sealed class InlineControl : IDisposable {
     [DllImport("user32.dll")]static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
     [DllImport("user32.dll")]static extern IntPtr GetThreadDpiAwarenessContext();
     [DllImport("user32.dll")]static extern bool AreDpiAwarenessContextsEqual(IntPtr a,IntPtr b);
+    [DllImport("user32.dll")]static extern IntPtr SetCapture(IntPtr h);
+    [DllImport("user32.dll")]static extern IntPtr GetCapture();
+    [DllImport("user32.dll")]static extern bool ReleaseCapture();
     sealed class ChildWindow : F.NativeWindow {
-        readonly Action<int,D.Point> signal;
-        internal ChildWindow(IntPtr parent,Action<int,D.Point> callback){
-            signal=callback;
+        readonly InlineControl owner;
+        int pressed;
+        D.Point down;
+        D.Rectangle original;
+        double stride,dpi;
+        internal ChildWindow(IntPtr parent,InlineControl owner){
+            this.owner=owner;
             CreateHandle(new F.CreateParams{Parent=parent,Caption="Codex Pulse · 内嵌状态条",
                 Style=Child|ClipSiblings,ExStyle=Direct|NoActivate|NoParentNotify,
                 Width=1,Height=1});
@@ -39,19 +46,53 @@ internal sealed class InlineControl : IDisposable {
             WindowChecks.ClipTestChild(Handle);
 #endif
         }
+        void CancelPress(){
+            pressed=0;
+            if(Handle!=IntPtr.Zero&&GetCapture()==Handle)ReleaseCapture();
+        }
+        void Pointer(int msg,IntPtr coordinates){
+            long xy=coordinates.ToInt64();
+            int x=(short)xy,y=(short)(xy>>16);
+            var pt=new D.Point(x,y);
+            if(!ClientToScreen(Handle,ref pt)){CancelPress();return;}
+            if(msg==0x201||msg==0x203){
+                // Resolve the target on the input thread against the frame
+                // actually displayed, before the next WPF layout can run.
+                var frame=owner.displayed;
+                if(frame==null)return;
+                original=new D.Rectangle(pt.X-x,pt.Y-y,frame.Bounds.Width,frame.Bounds.Height);
+                down=pt;stride=frame.Stride;dpi=frame.Dpi;
+                pressed=HoverState.ChipAt(pt,original,stride);
+#if !WINDOW_TEST
+                // A narrowing strip can move out from under a stationary
+                // pointer. Only capture during a genuine press on our child.
+                if(pressed>0)SetCapture(Handle);
+#endif
+                return;
+            }
+            if(pressed==0)return;
+            int id=pressed;
+            bool valid=HoverState.Clicked(id,HoverState.ChipAt(pt,original,stride),down,pt,dpi);
+            if(msg==0x200&&valid)return;
+            CancelPress();
+            if(msg==0x202&&valid)owner.mouse(Handle,msg,pt,id);
+        }
         protected override void WndProc(ref F.Message m){
             switch(m.Msg){
                 case 0x14: case 0x84: m.Result=new IntPtr(1);return; // No background erase, HTCLIENT
                 case 0x21: m.Result=new IntPtr(3);return; // MA_NOACTIVATE
-                case 0x201: case 0x202:
-                    // Use the message coordinates, not the cursor's later
-                    // position when the WPF dispatcher processes the click.
-                    long xy=m.LParam.ToInt64();
-                    var pt=new D.Point((short)xy,(short)(xy>>16));
-                    if(ClientToScreen(Handle,ref pt))signal(m.Msg,pt);
+                case 0x201: case 0x202: case 0x203:
+                    Pointer(m.Msg,m.LParam);return;
+                case 0x200:
+                    if(pressed!=0&&(m.WParam.ToInt64()&1)==0)CancelPress();
+                    if(pressed!=0)Pointer(m.Msg,m.LParam);
+                    else owner.mouse(Handle,m.Msg,D.Point.Empty,0);
                     return;
-                case 0x200: case 0x205: signal(m.Msg,D.Point.Empty);return;
-                case 0x204: case 0x7b: return;
+                case 0x205: owner.mouse(Handle,m.Msg,D.Point.Empty,0);return;
+                case 0x204: CancelPress();return;
+                case 0x7b: return;
+                case 0x215: pressed=0;break; // WM_CAPTURECHANGED
+                case 0x1f: case 0x02: CancelPress();break; // Cancel mode or destroy
             }
             base.WndProc(ref m);
         }
@@ -60,10 +101,11 @@ internal sealed class InlineControl : IDisposable {
         internal IntPtr Parent;
         internal int Pid;
         internal D.Rectangle Bounds;
+        internal double Stride,Dpi;
         internal byte[] Pixels;
     }
     readonly object gate=new object();
-    readonly Action<int,D.Point> mouse;
+    readonly Action<IntPtr,int,D.Point,int> mouse;
     Dispatcher pump;
     bool queued,stopped;
     Frame pending,displayed;
@@ -71,7 +113,7 @@ internal sealed class InlineControl : IDisposable {
     InlineSurface canvas;
     IntPtr handle;
     internal IntPtr Handle{get{return Interlocked.CompareExchange(ref handle,IntPtr.Zero,IntPtr.Zero);}}
-    internal InlineControl(Action<int,D.Point> onMouse){
+    internal InlineControl(Action<IntPtr,int,D.Point,int> onMouse){
         mouse=onMouse;
         var thread=new Thread(Run){Name="Pulse inline control",IsBackground=true};
         thread.SetApartmentState(ApartmentState.STA);
@@ -109,7 +151,7 @@ internal sealed class InlineControl : IDisposable {
             if(child==null||!IsWindow(child.Handle)||GetParent(child.Handle)!=next.Parent){
                 Release();
                 if(!AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(),GetWindowDpiAwarenessContext(next.Parent)))return;
-                child=new ChildWindow(next.Parent,mouse);
+                child=new ChildWindow(next.Parent,this);
                 if(GetParent(child.Handle)!=next.Parent){Release();return;}
             }
             var h=child.Handle;var r=next.Bounds;
@@ -152,7 +194,7 @@ internal sealed class InlineControl : IDisposable {
         }
         lock(gate){
             if(stopped)return;
-            pending=new Frame{Parent=parent,Pid=pid,Bounds=client,Pixels=pixels};
+            pending=new Frame{Parent=parent,Pid=pid,Bounds=client,Stride=ui.Pitch*dpi,Dpi=dpi,Pixels=pixels};
             Queue();
         }
     }

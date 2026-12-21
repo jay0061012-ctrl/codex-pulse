@@ -51,28 +51,38 @@ internal partial class Companion {
         downChip=0;HideCard();
     }
     void Inspect(){
-        if(open||menuUp||dragging||shutdown||!StripVisible){ClearHover();return;}
+        if((open&&!(ui.Follow&&ui.Pinned&&shown>0))||menuUp||dragging||shutdown||!StripVisible){ClearHover();return;}
         int fg=Pid(GetForegroundWindow());
         if(fg!=pid&&(fg!=hostPid||hostPid==0)&&!standalone){ClearHover();return;}
         D.Point pt;R r;
         if(!GetCursorPos(out pt)||!GetWindowRect(StripHandle,out r)){ClearHover();return;}
         InspectAt(pt,r);
     }
-    void InspectAt(D.Point pt,R r,bool clicked=false){
+    void InspectAt(D.Point pt,R r,int click=0){
         // A live snapshot must not replace an Expand button between down and up.
         if(shown>0&&fly.IsMouseCaptureWithin)return;
         double stride=ui.Pitch*dpi;
         double origin=(r.Left+r.Right)*.5-stride*2;
         int id=hover.Track(timer.ElapsedMilliseconds,pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),
-            stride,focusSlot,flyBounds,clicked);
+            stride,focusSlot,flyBounds,click);
         if(id==0){
             HideCard();
             if(!hover.Tracking)pointer.Stop();
             return;
         }
         D.Rectangle slot=new D.Rectangle((int)Math.Round(origin+(id-1)*stride),r.Top,(int)Math.Round(stride),r.Height);
-        if(shown==id&&displayed==ui.V&&cardDpi==dpi&&slot==focusSlot)return;
-        ShowCard(id,slot,Forms.Screen.FromHandle(StripHandle).WorkingArea);
+        bool same=shown==id&&displayed==ui.V&&cardDpi==dpi&&slot==focusSlot;
+        if(!same)ShowCard(id,slot,Forms.Screen.FromHandle(StripHandle).WorkingArea);
+        else if(click!=0&&SystemParameters.ClientAreaAnimation){
+            // A repeated click acknowledges the already-visible card without
+            // opening a detail page or resetting its scroll position.
+            var sc=fly.Content as ScrollViewer;
+            var panel=(Border)(sc==null?fly.Content:sc.Content);
+            var border=(SolidColorBrush)panel.BorderBrush;
+            if(border.IsFrozen)panel.BorderBrush=border=border.Clone();
+            border.BeginAnimation(SolidColorBrush.ColorProperty,
+                new ColorAnimation(Color.FromRgb(128,177,255),Color.FromRgb(59,60,64),TimeSpan.FromMilliseconds(240)){FillBehavior=FillBehavior.Stop});
+        }
     }
     void ShowCard(int id,D.Rectangle slot,D.Rectangle area){
         bool reuse=shown==id&&displayed==ui.V&&cardDpi==dpi;

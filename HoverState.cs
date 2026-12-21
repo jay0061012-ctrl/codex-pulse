@@ -7,7 +7,8 @@ internal sealed class HoverState {
     internal const int OpenDelay=250, LeaveDelay=120, WarmDelay=350;
     int waiting;
     long due=-1,close=-1,warm=-1;
-    Point previous;
+    Point previous,clickAt;
+    int clickedChip;
     long towardsUntil=-1;
     public int Active {get; private set;}
     public bool Tracking {get{return Active>0||waiting>0;}}
@@ -17,24 +18,28 @@ internal sealed class HoverState {
         return 1+Math.Max(0,Math.Min(3,(int)Math.Floor((pt.X-origin)/stride)));
     }
     public static bool Clicked(int start,int end,Point down,Point up,double dpi){
-        return start>0&&start==end&&Math.Abs(down.X-up.X)+Math.Abs(down.Y-up.Y)<4*dpi;
+        return start>0&&start==end&&Math.Abs(down.X-up.X)<4*dpi&&Math.Abs(down.Y-up.Y)<4*dpi;
     }
-    public void Reset(){Active=waiting=0;due=close=warm=towardsUntil=-1;previous=Point.Empty;}
-    public int Track(long now,Point pt,Rectangle strip,double stride,Rectangle slot,Rectangle card,bool clicked=false){
+    public void Reset(){Active=waiting=clickedChip=0;due=close=warm=towardsUntil=-1;previous=Point.Empty;}
+    public int Track(long now,Point pt,Rectangle strip,double stride,Rectangle slot,Rectangle card,int click=0){
         int chip=ChipAt(pt,strip,stride);
+        // Do not reinterpret the same stationary pointer as hovering another
+        // icon after a layout change. Normal tracking resumes on movement.
+        if(click!=0){clickedChip=click;clickAt=pt;}
+        else if(pt!=clickAt||!Rectangle.Inflate(strip,2*strip.Height,strip.Height/2).Contains(pt))clickedChip=0;
+        if(clickedChip!=0)chip=clickedChip;
         // The pointer may cross another icon on the way to a footer button.
         // Only defer a switch while travelling toward the open card. A click
         // or a horizontal sweep through the centres still switches at once.
-        if(!clicked&&Active!=0&&chip!=0&&!card.IsEmpty&&strip.Contains(previous)){
+        if(click==0&&Active!=0&&chip!=0&&!card.IsEmpty&&strip.Contains(previous)){
             bool above=card.Bottom<=slot.Top;
             int direction=above?previous.Y-pt.Y:pt.Y-previous.Y;
-            int distance=above?pt.Y-strip.Top:strip.Bottom-pt.Y;
-            if(direction<0||distance>=strip.Height/2)towardsUntil=-1;
+            if(direction<0)towardsUntil=-1;
             else if(direction>0)towardsUntil=now+90;
             if(now<towardsUntil)chip=Active;
         }else towardsUntil=-1;
         previous=pt;
-        return Update(now,chip,Active>0&&Within(pt,slot,card),clicked);
+        return Update(now,chip,Active>0&&Within(pt,slot,card),click!=0);
     }
     public int Update(long now,int item,bool onCard,bool clicked=false){
         if(Active>0&&close>=0&&now>=close){Active=0;close=-1;}

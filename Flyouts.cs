@@ -10,6 +10,7 @@ internal partial class Dashboard {
     public const int FlyWidth=328;
     public Action<int> Details=delegate{};
     readonly Border[] chips=new Border[4];
+    static readonly string[] ChipTitles={"生成速度","用量与缓存","剩余额度","上下文窗口"};
     int highlighted;
     int drawnPitch;
     double drawnQuota,drawnContext;
@@ -46,7 +47,7 @@ internal partial class Dashboard {
             alert==drawnAlert&&preference==drawnPreference)return;
         var row=Row();row.HorizontalAlignment=HorizontalAlignment.Center;
         var items=new[]{Icon("pulse",16,"#D2D2D5"),Icon("token",14,"#D2D2D5"),Ring(quota,quota>=0&&quota<15?Amber:"#337DF6","#56575C"),Ring(ctx,ctx>85?Amber:"#A2A3AA","#57585D")};
-        string[] names={"生成速度","用量与缓存","剩余额度","上下文窗口"};
+        string[] names=(string[])ChipTitles.Clone();
         if(alert){items[3]=Icon("warning",17,Red);names[3]="模型、运行模式或思考强度存在差异";}
         else if(preference){
             var icon=new Grid{Width=16,Height=16};
@@ -199,7 +200,7 @@ internal partial class Dashboard {
     public Border Flyout(int id){
         Log l=V==null?null:V.Current;
         FrameworkElement body;
-        if(l==null)body=Col(Txt("Codex Pulse",15,Text,true),Margin(Note(V!=null&&V.Desktop?"正在匹配当前对话的本机记录。":"正在等待本机会话数据。"),0,12));
+        if(l==null)body=Col(Txt(ChipTitles[id-1],15,Text,true),Margin(Note(V!=null&&V.Desktop?"正在匹配当前对话的本机记录。":"正在等待本机会话数据。"),0,12));
         else if(id==1)body=SpeedPeek(l);else if(id==2)body=UsagePeek(l);else if(id==3)body=LimitPeek();else body=ContextPeek(l);
         int page=new[]{0,5,2,6,3}[id];
         string title=new[]{"","请求记录","用量明细","额度记录","上下文"}[id];
