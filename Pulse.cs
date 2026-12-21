@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.9.4.0")]
+[assembly: AssemblyVersion("2.9.5.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -348,7 +348,7 @@ internal partial class Companion {
                 bool? usage=contextOption==null?null:contextOption.Read();
                 var direct=tracker==null?null:tracker.Follow(host,hostPid,dpi,usage??dock.NativeRing,active);
                 if(direct!=null){
-                    // Apply a real button movement in one step, with no hide/show cycle.
+                    // Only positions confirmed by the tracker reach the native strip.
                     if(direct!=lastAutomation||!aligned){
                         dock.CopyGeometry(direct);lastAutomation=direct;aligned=true;filter.Clear();
                     }
@@ -446,8 +446,10 @@ internal partial class Companion {
         if(previous!=host||previousProcess!=hostPid){
             pickerHistory.Reset();
             selectionRevision++;activePool=null;appliedRoute=null;inSettings=inDraft=false;
-            ClearHover();probe.Reset();filter.Clear();lastAutomation=null;nextAlign=DateTime.MinValue;
-            if(host==IntPtr.Zero){ResetAnchor();if(inline!=null)inline.Clear();}
+            // Never reframe the previous window's model coordinates into a
+            // different host while its own selector is being acquired.
+            ClearHover();ResetAnchor();nextAlign=DateTime.MinValue;
+            if(inline!=null)inline.Clear();
             nextPoll=DateTime.MinValue;dirty=true;
             ui.Render(new View{Desktop=hostPid!=0},open);
         }

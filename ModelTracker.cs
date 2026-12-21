@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
@@ -22,6 +23,14 @@ internal sealed class ComposerPresence {
 // Read the selector's actual button, even behind the IME or another window.
 // For route checks read only this button's label, never the editor value.
 internal sealed class ModelTracker : IDisposable {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Frame {
+        public int Left,Top,Right,Bottom;
+        internal bool Moved(Frame prior){
+            return Left!=prior.Left||Top!=prior.Top||Right!=prior.Right||Bottom!=prior.Bottom;
+        }
+    }
+    [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr window,out Frame frame);
     sealed class Target {
         internal IntPtr Handle;
         internal int Pid;
@@ -38,6 +47,8 @@ internal sealed class ModelTracker : IDisposable {
     readonly AutoResetEvent changed=new AutoResetEvent(false);
     readonly Action notify;
     readonly Stopwatch clock=Stopwatch.StartNew();
+    readonly SelectorMotion motion=new SelectorMotion();
+    Frame lastFrame;
     volatile Target target;
     volatile Fix latest;
     volatile bool stopped,foreground;
@@ -79,7 +90,7 @@ internal sealed class ModelTracker : IDisposable {
         return f!=null&&f.For==target&&f.For.Handle==window&&clock.ElapsedMilliseconds-f.At<600?f.Selection:null;
     }
     public void Dispose(){stopped=true;changed.Set();}
-    void Forget(){button=body=access=null;priorBounds=Rect.Empty;checkRow=0;}
+    void Forget(){button=body=access=null;priorBounds=Rect.Empty;checkRow=0;motion.Reset();}
     static readonly OrCondition controls=new OrCondition(
         new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
         new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
@@ -174,12 +185,22 @@ internal sealed class ModelTracker : IDisposable {
                 if(model.IsEmpty||model.Width<=0||(now>=checkRow&&button.Current.IsOffscreen)){Forget();changed.WaitOne(25);continue;}
                 var previous=latest;
                 bool moved=model!=priorBounds||previous==null||previous.For!=t;
+                if(!moved)motion.Reset();
                 if(moved||now>=checkRow){
                     var geometry=Read(t,model);
                     if(geometry==null){Forget();changed.WaitOne(25);continue;}
                     if(t!=target||stopped)continue;
                     // An animation can advance between the row and selector reads.
-                    if(moved&&model!=button.Current.BoundingRectangle){changed.WaitOne(PollDelay(foreground,true));continue;}
+                    if(moved&&model!=button.Current.BoundingRectangle){motion.Reset();changed.WaitOne(PollDelay(foreground,true));continue;}
+                    Frame frame;
+                    if(!GetWindowRect(t.Handle,out frame)){Forget();changed.WaitOne(60);continue;}
+                    var prior=previous!=null&&previous.For==t?previous.Geometry:null;
+                    if(!motion.Accept(prior,geometry,frame.Moved(lastFrame),t.Dpi,now)){
+                        // Retain both the last accepted geometry and selector
+                        // label until this candidate survives a fresh read.
+                        changed.WaitOne(SelectorMotion.ConfirmMs);continue;
+                    }
+                    lastFrame=frame;
                     priorBounds=model;checkRow=now+150;
                     ModelChoice selected=ModelChoice.Empty;
                     try{selected=ModelChoice.ParsePicker(button.Current.Name);}catch(ElementNotAvailableException){}

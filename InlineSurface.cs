@@ -50,6 +50,10 @@ internal sealed class InlineSurface : IDisposable {
     }
     internal void Draw(Size size,byte[] pixels){
         if(pixels.Length!=checked(size.Width*size.Height*4))throw new ArgumentException("Invalid image size");
+#if WINDOW_TEST
+        // Never submit visible pixels from an automated positioning test.
+        if(Array.Exists(pixels,x=>x!=0))throw new InvalidOperationException("test frame is not transparent");
+#endif
         if(surface==IntPtr.Zero||width!=size.Width||height!=size.Height){
             Release(ref surface);
             width=size.Width;height=size.Height;

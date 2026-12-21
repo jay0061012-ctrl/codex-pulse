@@ -33,6 +33,11 @@ internal sealed class InlineControl : IDisposable {
             CreateHandle(new F.CreateParams{Parent=parent,Caption="Codex Pulse · 内嵌状态条",
                 Style=Child|ClipSiblings,ExStyle=Direct|NoActivate|NoParentNotify,
                 Width=1,Height=1});
+#if WINDOW_TEST
+            // This native surface is composed independently of WPF opacity.
+            // Establish an empty clip before the child can ever be shown.
+            WindowChecks.ClipTestChild(Handle);
+#endif
         }
         protected override void WndProc(ref F.Message m){
             switch(m.Msg){
@@ -140,6 +145,9 @@ internal sealed class InlineControl : IDisposable {
             bitmap.Render(ui.Mini);
             var data=new byte[client.Width*h*4];
             bitmap.CopyPixels(new Int32Rect(trim,0,client.Width,h),data,client.Width*4,0);
+#if WINDOW_TEST
+            WindowChecks.ClearTestPixels(data);
+#endif
             content=ui.Mini.Child;hot=highlighted;width=w;height=h;scale=dpi;pixels=data;
         }
         lock(gate){

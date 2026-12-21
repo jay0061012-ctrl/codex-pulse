@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Runtime.InteropServices;
 using D=System.Drawing;
 namespace Pulse {
 internal partial class Companion {
@@ -261,6 +262,7 @@ internal partial class Companion {
                 Math.Abs(rect.Width-Math.Min(4*ui.Pitch+2,3*ui.Pitch+20)*dpi)<=1.51;
         },"child did not reach expected model coordinates");
         Require(!win.IsVisible&&GetParent(StripHandle)==host&&GetAncestor(StripHandle,2)==host,"unembedded strip");
+        Require(WindowChecks.EmptyClip(StripHandle),"test strip lost its empty clip");
         Require((StyleOf(StripHandle,-16).ToInt64()&0x40000000)!=0&&(StyleOf(StripHandle,-20).ToInt64()&8)==0,"expected non-topmost WS_CHILD");
     }
     void VerifyAnchor(){
@@ -298,11 +300,17 @@ internal partial class Companion {
             aligned=filter.Update(dock,null,aligned,false,dpi,timer.ElapsedMilliseconds+10000);
             Position();Require(StripVisible&&CanShow(),"temporary tracking gap hid strip");
         }
+        var span=D.Rectangle.Empty;
         for(int i=0;i<100;i++){
             frame.Width=i%2==0?530:700;frame.Left=32+(i%3)*18;frame.UpdateLayout();
             Position();WaitForLayout();
             Require(CanShow()&&StripVisible&&StripHandle==first,"host resize hid or recreated strip");
+            R bounds;GetWindowRect(first,out bounds);
+            var current=D.Rectangle.FromLTRB(bounds.Left,bounds.Top,bounds.Right,bounds.Bottom);
+            span=i==0?current:D.Rectangle.Union(span,current);
         }
+        Require(WindowChecks.IconFrames>0,"no test icon data was rendered");
+        Console.WriteLine("PASS | 100 clipped placements {0}, {1} icon frames cleared before upload",span,WindowChecks.IconFrames);
         foreach(int pitch in new[]{26,18,14,10,8,12,26}){
             dock.Left=dock.LastIcon-(int)Math.Ceiling((3.5*pitch+1)*dpi);
             Position();WaitForLayout();
@@ -435,6 +443,27 @@ internal partial class Companion {
     }
 }
 class WindowChecks {
+    [DllImport("gdi32.dll")]static extern IntPtr CreateRectRgn(int x1,int y1,int x2,int y2);
+    [DllImport("gdi32.dll")]static extern bool DeleteObject(IntPtr obj);
+    [DllImport("user32.dll")]static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
+    [DllImport("user32.dll")]static extern int GetWindowRgn(IntPtr window,IntPtr region);
+    internal static int IconFrames;
+    internal static void ClipTestChild(IntPtr h){
+        var empty=CreateRectRgn(0,0,0,0);
+        if(empty==IntPtr.Zero)throw new InvalidOperationException("test clip creation failed");
+        if(SetWindowRgn(h,empty,false)!=0)return; // USER32 owns the region on success.
+        DeleteObject(empty);throw new InvalidOperationException("test clip failed");
+    }
+    internal static bool EmptyClip(IntPtr h){
+        var region=CreateRectRgn(0,0,0,0);
+        if(region==IntPtr.Zero)return false;
+        try{return GetWindowRgn(h,region)==1;} // NULLREGION
+        finally{DeleteObject(region);}
+    }
+    internal static void ClearTestPixels(byte[] pixels){
+        if(pixels.Any(x=>x!=0))IconFrames++;
+        Array.Clear(pixels,0,pixels.Length);
+    }
     [STAThread] public static int Main(){
         try{new Application();new Companion().VerifyWindows();return 0;}
         catch(Exception e){Console.WriteLine(e);return 1;}
