@@ -199,6 +199,37 @@ class Checks {
         Check(Week.Trend(new Reading[0],t).Count==0,"empty quota history");
         Console.WriteLine("PASS | seven-day trend / previous calendar week / split reset day / gaps and measured zero");
     }
+    static void FastRouteChecks(string home,string main,string child){
+        var day=DateTimeOffset.Parse("2026-12-13T12:00:08Z").LocalDateTime;
+        Func<string,string,string> usage=(id,fp)=>Record(id+fp,4).Replace("\"usage\":",
+            "\"thread_id\":\""+id+"\",\"turn_id\":\"t\",\"system_fingerprint\":\""+fp+"\",\"usage\":");
+        var started=Msg("task_started","\"turn_id\":\"t\",\"root_turn_id\":\"t\"",1);
+        File.WriteAllText(main,L("session_meta","\"id\":\"main\",\"thread_source\":\"user\"",0)+started+usage("main","fp_A"));
+        File.WriteAllText(child,L("session_meta","\"id\":\"sub\",\"parent_thread_id\":\"main\",\"thread_source\":\"subagent\"",0)+started+usage("sub","fp_X"));
+        var reader=new Catalog(home);
+        reader.Refresh("main");
+        Func<View> read=()=>reader.Read("",day,"main");
+        var first=read();
+        Check(!first.FingerprintChanged&&first.Agents.Single().Running,"initial foreground routes");
+        File.AppendAllText(child,usage("sub","fp_Y").TrimEnd());
+        Check(!reader.RefreshRoute(first,"main"),"partial line not used in early check");
+        File.AppendAllText(child,"\n");
+        Check(!reader.RefreshRoute(first,"other")&&!reader.RefreshRoute(reader.Read("main",day,"main"),"main"),"visible conversation only");
+        Check(reader.RefreshRoute(first,"main")&&!first.FingerprintChanged,"child change before catalog scan, immutable previous view");
+        var next=read();
+        Check(next.FingerprintChanged&&!next.Alert&&next.Agents.Single().Check.Turn.Change.From=="fp_X","child stamp alert");
+        File.AppendAllText(main,usage("main","fp_B"));
+        Check(reader.RefreshRoute(next,"main")&&read().Current.Route.Change.From=="fp_A","main change before catalog scan");
+        File.AppendAllText(main,L("model_rerouted","\"turn_id\":\"t\",\"thread_id\":\"main\",\"from_model\":\"gpt-test\",\"to_model\":\"gpt-other\"",6));
+        Check(reader.RefreshRoute(next,"main")&&read().MainRoute.Turn.Redirected,"direct route event reaches incremental reader");
+        Check(reader.Refresh("main")&&!reader.Refresh("main"),"early reads have one pending normal update");
+        File.AppendAllText(main,Msg("task_complete","\"turn_id\":\"t\",\"duration_ms\":4500",7));
+        Check(!reader.RefreshRoute(next,"main")&&reader.Refresh("main")&&!read().Current.Running&&
+            read().Current.Sum.Total==240,"deferred usage and completion, no double counting");
+        var clock=Stopwatch.StartNew();
+        for(int i=0;i<100;i++)Check(!reader.RefreshRoute(next,"main"),"idle fast check");
+        Console.WriteLine("PASS | foreground route updates before catalog scan, partial records, child and manual isolation, 100 idle checks {0} ms",clock.ElapsedMilliseconds);
+    }
     public static void Tests() {
         string dir=Path.Combine(Path.GetTempPath(),"pulse-test-"+Guid.NewGuid().ToString("N")),d=Path.Combine(dir,"sessions");
         Directory.CreateDirectory(d);
@@ -246,6 +277,7 @@ class Checks {
             Check(reader.Refresh()&&reader.Read("one",dt).AccountMonth.Total==360,"remove old file");
             File.WriteAllText(a,meta+q+q);reader.Refresh();v=reader.Read("",dt);
             Check(v.Current.Sum.Total==120&&v.Current.Window==1000,"legacy counts and truncated logs");
+            FastRouteChecks(dir,a,c);
             Console.WriteLine("PASS | complete / partial / long lines, timestamps, rates, limits, dedup, mixed accounts, nested sessions, rollover, truncation, legacy records");
         }finally{
             foreach(string f in new[]{"rollout-a.jsonl","rollout-b.jsonl","rollout-c.jsonl"})File.Delete(Path.Combine(d,f));

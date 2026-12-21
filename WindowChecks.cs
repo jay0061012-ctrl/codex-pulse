@@ -61,7 +61,7 @@ internal partial class Companion {
         ui.Render(v);
         ui.Full.Measure(new Size(356,812));ui.Full.Arrange(new Rect(0,0,356,812));ui.Full.UpdateLayout();
         labels=ReadLabels(ui.Full);
-        Require(v.PreferenceDiffers&&!v.Alert&&labels.Contains("全局固定值")&&labels.Contains("模型一致")&&
+        Require(v.PreferenceDiffers&&!v.Alert&&labels.Contains("全局固定值")&&labels.Contains("记录型号一致")&&labels.Contains("本机记录未提供")&&
             !labels.Contains("模式不符")&&!labels.Contains("→"),"preference must not create a route change");
         Require(peek().Contains("固定值不同")&&Dashboard.NoticeText(v).Contains("全局固定值"),"preflight visible separately");
         v.Before=choice;
@@ -102,6 +102,10 @@ internal partial class Companion {
         v.Guard=new ModelChoice(model,"persistent");panel.Render(v,false);
         Require(panel.Mini.Child!=pixels&&v.PreferenceDiffers,"preflight marker");
         pixels=panel.Mini.Child;
+        v.Current.Route.Change=new FingerprintChange(model,"fp_A","fp_B",2);panel.Render(v,false);
+        Require(!v.Alert&&panel.Mini.Child!=pixels&&v.FingerprintChanged,"stamp warning replaces preflight marker");
+        pixels=panel.Mini.Child;panel.Render(v,false);
+        Require(panel.Mini.Child==pixels,"stable stamp warning should reuse the strip");
         v.Current.Route.Response("gpt-6.2-sol",2);panel.Render(v,false);
         Require(v.Alert&&panel.Mini.Child!=pixels,"real alert priority");
         v.Quota=new Limits(null,1);
@@ -462,9 +466,32 @@ internal partial class Companion {
         Require(notice.IsVisible&&(style&0x080000A0L)==0x080000A0L&&!notice.IsHitTestVisible,"alert activation or mouse capture");
         Require(ReadLabels(notice).Contains("GPT-6.2 Sol")&&ReadLabels(notice).Contains("Max")&&
             ReadLabels(notice).Contains("发送前提醒")&&!ReadLabels(notice).Contains("路由检测"),"advisory labels");
+        const long now=1700000000000;
+        string prior=appliedRoute;
+        var turn=new TurnRoute{Id="test",Started=now-250000,Context=v.Picker};
+        turn.Response(v.Picker.Model,now-200000);
+        v.Current=new Log{Id="test",Route=turn,At=now};
+        turn.Change=new FingerprintChange(v.Picker.Model,"fp_A","fp_B",now-91000);
+        appliedRoute=v.Current.Id;
+        Require(!NewRouteNotice(v,"test",now),"later activity revived an old fingerprint");
+        turn.Change=new FingerprintChange(v.Picker.Model,"fp_A","fp_B",now);
+        Require(NewRouteNotice(v,"test",now)&&!NewRouteNotice(v,"test",now+10),"fingerprint notice deduplication");
+        ShowNotice(v);notice.UpdateLayout();
+        var labels=ReadLabels(notice);
+        Require(labels.Contains("后端指纹变化")&&labels.Contains("fp_A")&&labels.Contains("fp_B")&&
+            !labels.Contains("发送前提醒")&&!labels.Contains("已改路由"),"fingerprint is distinct from rerouting");
+        turn.Response("gpt-6.3-astra",now);
+        Require(v.Alert&&NewRouteNotice(v,"test",now)&&!NewRouteNotice(v,"test",now),"amber should not consume red warning");
+        v.Current.At=now-200000;turn.Redirected=true;turn.RedirectAt=now;
+        Require(NewRouteNotice(v,"test",now)&&!NewRouteNotice(v,"test",now+10),"fresh redirect after idle time");
+        turn.From=v.Picker;turn.To=v.Guard;
+        Require(NewRouteNotice(v,"test",now+20)&&!NewRouteNotice(v,"test",now+30),"new redirect pair within the same turn");
+        ShowNotice(v);notice.UpdateLayout();labels=ReadLabels(notice);
+        Require(labels.Contains("已改路由")&&!labels.Contains("后端指纹变化"),"stronger redirect notice");
+        appliedRoute=prior;announced.Clear();
         RequireNoActivation(foreground,"notice stole focus");
         notice.Close();notice=null;
-        Console.WriteLine("PASS | non-activating click-through route warning and expected/current labels");
+        Console.WriteLine("PASS | non-activating click-through warnings, fingerprint expiry, deduplication and red escalation");
     }
     static void VerifyLocalPicker(){
         foreach(var proc in System.Diagnostics.Process.GetProcessesByName("ChatGPT"))using(proc){

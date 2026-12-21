@@ -12,8 +12,9 @@ internal static class RoutingChecks {
     static string Event(string type,string data){
         return Line("event_msg","\"type\":\""+type+"\","+data);
     }
-    static string Usage(string model,string id,string thread="one",string turn="t"){
-        return Line("token_usage_record","\"thread_id\":\""+thread+"\",\"turn_id\":\""+turn+"\",\"response_id\":\""+id+"\",\"model\":\""+model+"\",\"usage\":{\"output_tokens\":12}");
+    static string Usage(string model,string id,string thread="one",string turn="t",string fingerprint=null){
+        string field=fingerprint==null?"":",\"system_fingerprint\":\""+fingerprint+"\"";
+        return Line("token_usage_record","\"thread_id\":\""+thread+"\",\"turn_id\":\""+turn+"\",\"response_id\":\""+id+"\",\"model\":\""+model+"\""+field+",\"usage\":{\"output_tokens\":12}");
     }
     static void Turns(){
         var l=new Log{Id="one"};
@@ -44,6 +45,99 @@ internal static class RoutingChecks {
         l.Line(Event("turn_aborted","\"turn_id\":\"t\""));
         Test(!l.Running&&l.EndState=="已中断","aborted");
         Console.WriteLine("PASS | model / effort disagreements, redirects, duplicate, late and incomplete evidence, round reset");
+    }
+    internal static View FingerprintExample(){
+        var log=new Log{Id="one"};
+        var max=new ModelChoice(A,"max");
+        log.Line(Event("task_started","\"turn_id\":\"t\""));
+        log.Line(Line("turn_context","\"turn_id\":\"t\",\"model\":\""+A+"\",\"effort\":\"max\""));
+        log.Line(Usage(A,"first",fingerprint:"fp_demo_A"));
+        log.Line(Usage(A,"second",fingerprint:"fp_demo_B").Replace("01:00:00","01:00:01"));
+        return new View{Current=log,Before=max,Picker=max};
+    }
+    static void Fingerprints(){
+        string start=Event("task_started","\"turn_id\":\"t\"");
+        var log=new Log{Id="one"};
+        log.Line(Usage(A,"before",fingerprint:"fp_outside"));
+        Test(log.Route.Fingerprint=="","stamp before a known turn");
+        log.Line(start);
+        log.Line(Line("turn_context","\"turn_id\":\"t\",\"model\":\""+A+"\",\"system_fingerprint\":\"fp_config\""));
+        log.Line(Line("response_item","\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"text\":\"{\\\"system_fingerprint\\\":\\\"fp_text\\\"}\"}]"));
+        Test(log.Route.Fingerprint==""&&log.Route.Change==null,"configuration and conversation text cannot supply stamps");
+        foreach(var record in new[]{
+            Usage(A,"missing"),Usage(A,"empty",fingerprint:""),Usage(A,"invalid",fingerprint:"fp bad"),
+            Usage(A,"long",fingerprint:new string('x',97)),Usage(A,"null",fingerprint:"fp").Replace("\"fp\"","null"),
+            Usage(A,"nested").Replace("\"output_tokens\"","\"system_fingerprint\":\"fp_nested\",\"output_tokens\""),
+            Usage("","unlabelled",fingerprint:"fp_unknown"),Usage(A,"",fingerprint:"fp_no_id"),
+            Usage(A,"no_thread",fingerprint:"fp_no_thread").Replace("\"thread_id\":\"one\",",""),
+            Usage(A,"no_turn",fingerprint:"fp_no_turn").Replace("\"turn_id\":\"t\",","")}){
+            log.Line(record);
+            Test(log.Route.Fingerprint==""&&!log.Route.Compared&&log.Route.Change==null,"ignore malformed or unattributed stamps");
+        }
+        log.Line(start);
+        log.Line(Usage(A,"a",fingerprint:"fp_A"));
+        Test(log.Route.Fingerprint=="fp_A"&&!log.Route.Compared&&log.Route.Change==null,"first attributed stamp is a baseline");
+        log.Line(Usage(A,"a",fingerprint:"fp_B"));
+        log.Line(Usage(A,"other","two","t","fp_B"));
+        log.Line(Usage(A,"late","one","old","fp_B"));
+        log.Line(Usage(A,"same",fingerprint:"fp_A"));
+        Test(log.Route.Compared&&log.Route.Change==null&&log.Route.Responses==2,"duplicate, foreign, late and identical stamps");
+        var stable=log.Snapshot();
+        log.Line(Usage(A,"b",fingerprint:"fp_B").Replace("01:00:00","01:00:02"));
+        var switched=log.Snapshot();
+        log.Line(Usage(A,"back",fingerprint:"fp_A").Replace("01:00:00","01:00:03"));
+        var change=log.Route.Change;
+        Test(change!=null&&change.Model==A&&change.From=="fp_A"&&change.To=="fp_B"&&change.At==log.Route.Started+2000&&
+            log.Route.Fingerprint=="fp_A"&&stable.Route.Change==null&&switched.Route.Fingerprint=="fp_B","A to B to A preserves first transition and snapshots");
+        log.Line(Usage(A,"unavailable"));
+        Test(log.Route.Fingerprint==""&&!log.Route.Compared&&log.Route.Change==change,"missing latest stamp does not erase a change");
+        log.Line(Event("task_started","\"turn_id\":\"next\""));
+        Test(log.PreviousChange==change&&log.PreviousIssue==null&&log.Route.Change==null,"fingerprint history separate from model issues");
+        log.Line(Usage(A,"next","one","next","fp_C"));
+        Test(log.Route.Compared&&log.Route.Change!=null&&log.Route.Change.From=="fp_A"&&log.Route.Change.To=="fp_C","same thread and model across turns");
+        log.Line(Event("task_started","\"turn_id\":\"different\""));
+        log.Line(Usage(B,"new","one","different","fp_D"));
+        Test(!log.Route.Compared&&log.Route.Change==null&&log.Route.Fingerprint=="fp_D","new model starts its own baseline");
+        log.Line(Usage(A,"unbound","one","different","fp_bad").Replace("\"thread_id\":\"one\",",""));
+        log.Line(Usage(B,"reset","one","different","fp_E"));
+        Test(log.Route.Change!=null&&log.Route.Change.From=="fp_D","unattributed response cannot discard a baseline");
+
+        var root=new Log{Id="one"};root.Line(start);root.Line(Usage(A,"first",fingerprint:"fp_root"));
+        var old=new Log{Id="old",Child=true,ParentId=root.Id};
+        old.Line(Event("task_started","\"turn_id\":\"c\",\"root_turn_id\":\"previous\""));
+        old.Line(Usage(A,"first","old","c","fp_old"));old.Line(Usage(A,"second","old","c","fp_other"));
+        old.Line(Event("task_complete","\"turn_id\":\"c\""));
+        var worker=new Log{Id="worker",Child=true,ParentId=root.Id};
+        worker.Line(Event("task_started","\"turn_id\":\"c\",\"root_turn_id\":\"t\""));
+        worker.Line(Usage(A,"first","worker","c","fp_X"));
+        var v=new View{Current=root};
+        v.CollectAgents(root,new[]{old,worker},root.At);
+        AgentRoute agent;
+        Test(v.Agents.Single(x=>x.Id=="old").Check.Turn.Change!=null&&!v.FingerprintChanged&&!v.Alert&&
+            v.PrimaryIssue(out agent)==null,"historical child evidence stays local");
+        worker.Line(Usage(A,"second","worker","c","fp_Y"));
+        var active=new View{Current=root};
+        active.CollectAgents(root,new[]{old,worker},root.At);
+        var issue=active.PrimaryIssue(out agent);
+        Test(active.FingerprintChanged&&!active.Alert&&agent!=null&&agent.Id=="worker"&&!agent.Pending&&issue!=null&&issue.Turn.Change.From=="fp_X"&&
+            !v.FingerprintChanged&&root.Route.Change==null,"active child isolated from siblings, parent and previous snapshot");
+
+        var main=FingerprintExample();
+        var first=main.PrimaryIssue(out agent);
+        Test(main.FingerprintChanged&&!main.Alert&&agent==null&&first!=null&&first.HasDifference&&first.Verified&&first.Status=="指纹变化"&&
+            first.NoticeTime(0)==main.Current.Route.Started+1000,"stamp warning with matching reported model");
+        worker.Line(Usage(B,"different","worker","c","fp_Z"));
+        main.CollectAgents(main.Current,new[]{worker},main.Current.At);
+        var red=main.PrimaryIssue(out agent);
+        Test(main.Alert&&agent!=null&&agent.Id=="worker"&&red.ModelDifference.Model==B&&red.Priority>first.Priority,
+            "child model discrepancy overrides newer fingerprint warning");
+        long previous=main.Current.At;
+        main.Current.Line(Event("model_reroute","\"turn_id\":\"t\",\"thread_id\":\"one\",\"from_model\":\""+A+"\",\"to_model\":\""+B+"\"")
+            .Replace("01:00:00","01:03:00"));
+        var redirect=main.PrimaryIssue(out agent);
+        Test(agent==null&&redirect!=null&&redirect.Turn.Redirected&&redirect.Priority>red.Priority&&redirect.NoticeTime(previous)==main.Current.Route.Started+180000,
+            "explicit reroute wins using its own timestamp even after idle activity");
+        Console.WriteLine("PASS | fingerprint source, attribution, snapshots, turn and agent isolation, warning priority and reroute time");
     }
     static void Persistent(){
         var local=new ModelChoice(A,"persistent");
@@ -185,7 +279,7 @@ internal static class RoutingChecks {
         return db.Read("",DateTime.Now,id);
     }
     internal static void Run(){
-        Turns();Persistent();PreferenceScope();
+        Turns();Fingerprints();Persistent();PreferenceScope();
         var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-routing-"+Guid.NewGuid().ToString("N")));
         try{
             Modes(dir.FullName);Picker(dir.FullName);

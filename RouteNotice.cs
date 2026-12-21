@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Collections.Generic;
-using System.Linq;
 
 namespace Pulse {
 internal partial class Companion {
@@ -34,10 +33,10 @@ internal partial class Companion {
     // Only announce a fresh discrepancy in the visible conversation.
     // Replaying history, opening the panel or taking focus never sends input.
     void CheckNotice(View v){
-        bool alert=v.Alert;
+        bool issue=v.Alert||v.FingerprintChanged;
         // A temporary loss of the model button must not re-arm the same reminder.
         if(!v.Guard.Known||v.Picker.Same(v.Guard)||v.Guard.Selection==""&&v.Guard.Model==v.Picker.Model)lastPreference="";
-        if((!alert&&!v.PreferenceDiffers)||open||inSettings||v.Manual||standalone||!HostVisible()||GetForegroundWindow()!=host){
+        if((!issue&&!v.PreferenceDiffers)||open||inSettings||v.Manual||standalone||!HostVisible()||GetForegroundWindow()!=host){
             if(notice!=null&&notice.IsVisible)notice.Hide();
             return;
         }
@@ -45,21 +44,28 @@ internal partial class Companion {
         string text=Dashboard.NoticeText(v);
         if(notice!=null&&notice.IsVisible&&visibleNotice!=text)notice.Hide();
         string key=host.ToInt64()+"|"+appliedRoute+"|";
-        if(!alert){
+        if(!issue){
             key+=v.Guard.Model+"|"+v.Guard.Selection+"|"+v.Picker.Model+"|"+v.Picker.Selection;
             if(key==lastPreference)return;
             lastPreference=key;
-        }else{
-            if(v.Current==null||v.Current.Id!=appliedRoute)return;
-            var issue=v.Agents.FirstOrDefault(x=>x.Check.Alert&&(x.Current||x.Running));
-            long at=v.MainRoute.Alert||issue==null?v.Current.At:issue.At;
-            if(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()-at>90000)return;
-            key+=v.Current.Route.Started+"|"+(v.MainRoute.Alert?"main":"agent");
-            if(announced.Count>=256)announced.Clear();
-            if(!announced.Add(key))return;
-        }
+        }else if(!NewRouteNotice(v,key,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))return;
         visibleNotice=text;
         ShowNotice(v);
+    }
+    bool NewRouteNotice(View v,string key,long now){
+        if(v.Current==null||v.Current.Id!=appliedRoute||v.Manual)return false;
+        AgentRoute owner;
+        var issue=v.PrimaryIssue(out owner);
+        if(issue==null)return false;
+        // A long-running turn may be quiet before a redirect. Conversely a
+        // new token sample must not renew a stale fingerprint warning.
+        long at=issue.NoticeTime(owner==null?v.Current.At:owner.At);
+        if(at<=0||now-at>90000||at-now>5000)return false;
+        key+=(owner==null?"main":owner.Id)+"|"+issue.Turn.Id+"|"+issue.Turn.Started+"|"+issue.Priority;
+        if(issue.Turn.Redirected)key+="|"+issue.Turn.From.Model+"|"+issue.Turn.To.Model;
+        if(announced.Contains(key))return false;
+        if(announced.Count>=256)announced.Clear();
+        return announced.Add(key);
     }
     void ShowNotice(View v){
         R r;

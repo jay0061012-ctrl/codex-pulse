@@ -80,6 +80,11 @@ class Preview {
     }
     static void RoutePreview(){
         ModePreview();
+        var stamp=RoutingChecks.FingerprintExample();
+        var simulation=new Dashboard();simulation.Render(stamp);simulation.Go(7);
+        Png(simulation.Full,356,725,"fingerprint-example",2);
+        Png(Dashboard.NoticeCard(stamp),328,double.PositiveInfinity,"fingerprint-notice",2);
+        Png(simulation.SelectorPreview(),double.PositiveInfinity,46,"fingerprint-strip",3);
         var example=RoutingChecks.PreferenceExample();
         example.Desktop=true;
         var log=example.Current;

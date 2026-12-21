@@ -14,7 +14,7 @@ internal partial class Dashboard {
     int highlighted;
     int drawnPitch;
     double drawnQuota,drawnContext;
-    bool drawnAlert,drawnPreference;
+    bool drawnAlert,drawnFingerprint,drawnPreference;
     public int StripLevel {get{return 4;}}
     public int Pitch {get{return !Inline?28:Math.Min(26,Math.Max(8,(gap-2)/4));}}
     static string PlanName(string p){return p=="prolite"?"Pro Lite":string.IsNullOrEmpty(p)?"Codex":char.ToUpperInvariant(p[0])+p.Substring(1);}
@@ -39,16 +39,18 @@ internal partial class Dashboard {
     void MakeStrip(){
         Log l=V==null?null:V.Current;WindowLimit q=MainLimit();
         double quota=q!=null&&Fresh(q)?q.Remaining:-1,ctx=l!=null&&l.Window>0&&l.Context>0?100.0*l.Context/l.Window:-1;
-        bool alert=V!=null&&V.Alert,preference=!alert&&V!=null&&V.PreferenceDiffers;
+        bool alert=V!=null&&V.Alert,stamp=!alert&&V!=null&&V.FingerprintChanged;
+        bool preference=!alert&&!stamp&&V!=null&&V.PreferenceDiffers;
         // The warning replaces the context ring. Keep its bitmap until a
         // visible property changes, even if the underlying counters advance.
-        if(alert)ctx=-1;
+        if(alert||stamp)ctx=-1;
         if(Mini.Child!=null&&Pitch==drawnPitch&&quota==drawnQuota&&ctx==drawnContext&&
-            alert==drawnAlert&&preference==drawnPreference)return;
+            alert==drawnAlert&&stamp==drawnFingerprint&&preference==drawnPreference)return;
         var row=Row();row.HorizontalAlignment=HorizontalAlignment.Center;
         var items=new[]{Icon("pulse",16,"#D2D2D5"),Icon("token",14,"#D2D2D5"),Ring(quota,quota>=0&&quota<15?Amber:"#337DF6","#56575C"),Ring(ctx,ctx>85?Amber:"#A2A3AA","#57585D")};
         string[] names=(string[])ChipTitles.Clone();
         if(alert){items[3]=Icon("warning",17,Red);names[3]="模型、运行模式或思考强度存在差异";}
+        else if(stamp){items[3]=Icon("warning",17,Amber);names[3]="后端指纹变化，无法据此判断是否换了模型";}
         else if(preference){
             var icon=new Grid{Width=16,Height=16};
             icon.Children.Add(items[3]);
@@ -61,7 +63,7 @@ internal partial class Dashboard {
             var b=Box(icon,"#01000000",6);b.Height=26;b.Width=Pitch;
             AutomationProperties.SetName(b,names[i]);chips[i]=b;row.Children.Add(b);
         }
-        drawnPitch=Pitch;drawnQuota=quota;drawnContext=ctx;drawnAlert=alert;drawnPreference=preference;
+        drawnPitch=Pitch;drawnQuota=quota;drawnContext=ctx;drawnAlert=alert;drawnFingerprint=stamp;drawnPreference=preference;
         Mini.Child=row;Highlight(highlighted);
     }
     public void Highlight(int id){

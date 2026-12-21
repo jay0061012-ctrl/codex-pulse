@@ -138,6 +138,9 @@ internal partial class Log {
             var ev=Json.Parse(s).Obj("payload");
             if(!Belongs(ev.S("turn_id"))||ev.S("thread_id")!=""&&ev.S("thread_id")!=Id)return;
             Route.Redirected=true;
+            DateTimeOffset routed;
+            if(DateTimeOffset.TryParse(Json.Field(s,"timestamp"),CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out routed))
+                Route.RedirectAt=routed.ToUnixTimeMilliseconds();
             Route.From=new ModelChoice(ev.S("from_model"),"");
             Route.To=new ModelChoice(ev.S("to_model"),"");
             return;
@@ -192,7 +195,7 @@ internal partial class Log {
             if(id!=""&&seen.Contains(id))return;
             bool current=Belongs(data.S("turn_id"));
             if(current){
-                Route.Response(data.S("model"),at);
+                RecordResponse(data,at);
                 Identify(data.S("model"));
             }
             Add(new Tokens(data.Obj("usage")),id,at,current);
@@ -245,7 +248,7 @@ internal partial class Log {
                     if(have>0&&LineNumber>HistoryLines) {
                         try{
                             string prefix=Encoding.UTF8.GetString(line,0,Math.Min(170,have));
-                            if(prefix.Contains("\"session_meta\"")||prefix.Contains("\"turn_context\"")||prefix.Contains("\"event_msg\"")||prefix.Contains("\"token_usage_record\"")||prefix.Contains("\"compacted\"")||prefix.Contains("\"configuration_update\"")){
+                            if(prefix.Contains("\"session_meta\"")||prefix.Contains("\"turn_context\"")||prefix.Contains("\"event_msg\"")||prefix.Contains("\"token_usage_record\"")||prefix.Contains("\"compacted\"")||prefix.Contains("\"configuration_update\"")||prefix.Contains("\"model_reroute")){
                                 string data=have<=170?prefix:Encoding.UTF8.GetString(line,0,have);
                                 bool meta=prefix.Contains("\"session_meta\"");
                                 if(pos+e-Offset>have && (meta||prefix.Contains("\"item_completed\"")||prefix.Contains("\"task_complete\""))){
@@ -285,8 +288,42 @@ internal class Catalog {
     long lastIndex;
     Dictionary<string,string> titles=new Dictionary<string,string>();
     public Catalog(string home){Home=home;}
+    bool pendingRefresh;
+    int agentCursor;
+    // Reuse the foreground navigation tick. Read only appended complete
+    // lines of known rollouts and leave discovery to the normal catalog scan.
+    // All access occurs on the same serialized reader as Refresh().
+    internal bool RefreshRoute(View shown,string route){
+        if(shown==null||shown.Manual||shown.Current==null||string.IsNullOrEmpty(route)||shown.Current.Id!=route)return false;
+        bool changed=ReadRoute(shown.Current.FilePath,route);
+        int count=shown.Agents.Count,budget=8;
+        for(int n=0;n<count&&budget>0;n++){
+            if(agentCursor>=count)agentCursor=0;
+            var agent=shown.Agents[agentCursor++];
+            if(!agent.Running||agent.FilePath==null)continue;
+            budget--;
+            changed|=ReadRoute(agent.FilePath,agent.Id);
+        }
+        return changed;
+    }
+    bool ReadRoute(string path,string id){
+        Log log;
+        if(path==null||!logs.TryGetValue(path,out log)||log.Id!=id||log.Archived)return false;
+        try{
+            if(new FileInfo(path).Length<=log.Offset)return false;
+            var before=log.Route;
+            string previous=before.Reply.Model;
+            long redirected=before.RedirectAt;
+            var change=before.Change;
+            if(!log.Update(buf,line))return false;
+            // Even an append without routing evidence must reach the next
+            // regular refresh, since we already advanced the file offset.
+            pendingRefresh=true;
+            return before!=log.Route||before.Reply.Model!=previous||before.RedirectAt!=redirected||before.Change!=change;
+        }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+    }
     public bool Refresh(string visibleId=null){
-        int oldErrors=Errors;Errors=0;bool changed=false;
+        int oldErrors=Errors;Errors=0;bool changed=pendingRefresh;pendingRefresh=false;
         HashSet<string> paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(string dir in new[]{"sessions","archived_sessions"}){
             string path=Path.Combine(Home,dir);if(!Directory.Exists(path))continue;

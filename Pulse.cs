@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.9.8.0")]
+[assembly: AssemblyVersion("2.9.9.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -505,7 +505,8 @@ internal partial class Companion {
         var sample=tracker==null||settings||standalone?null:tracker.Selection(window);
         var choice=sample==null?ModelChoice.Empty:sample.Choice;
         if((inDraft||!string.IsNullOrEmpty(previousRoute))&&sample!=null)pickerHistory.Add(sample);
-        if(ui.V!=null&&!ui.V.Manual&&!ui.V.Picker.Same(choice))force=true;
+        var presented=ui.V;
+        if(presented!=null&&!presented.Manual&&!presented.Picker.Same(choice))force=true;
         try{
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds()/60;
             View v=await Task.Run(delegate(){
@@ -516,10 +517,15 @@ internal partial class Companion {
                 settings=routes.InSettings(window.ToInt64());
                 draft=routes.InDraft(window.ToInt64());
                 bool moved=route!=previousRoute||draft!=inDraft;
-                if(!force&&!all&&!moved&&DateTime.UtcNow<nextData)return null;
-                nextData=DateTime.UtcNow.AddMilliseconds(1500);
-                if(all)data=new Catalog(data.Home);
-                bool changed=data.Refresh(route);
+                bool changed;
+                if(!force&&!all&&!moved&&DateTime.UtcNow<nextData){
+                    if(settings||!data.RefreshRoute(presented,route))return null;
+                    changed=true;
+                }else{
+                    nextData=DateTime.UtcNow.AddMilliseconds(1500);
+                    if(all)data=new Catalog(data.Home);
+                    changed=data.Refresh(route);
+                }
                 // The first catalog scan can outlast a navigation.
                 route=routes.Read(process,window.ToInt64());
                 settings=routes.InSettings(window.ToInt64());

@@ -77,11 +77,24 @@ internal sealed class ModelChoice {
     }
 }
 
+// A change in backend configuration is evidence about the configuration
+// only. Keep the first transition even if a later response switches back.
+internal sealed class FingerprintChange {
+    internal readonly string Model,From,To;
+    internal readonly long At;
+    internal FingerprintChange(string model,string from,string to,long at){
+        Model=model;From=from;To=to;At=at;
+    }
+}
+
 // The first response remains available if a later response switches back.
 // A fresh task always gets a fresh record, including on a reused agent.
 internal sealed class TurnRoute {
     internal string Id="",Root="";
-    internal long Started,LastReplyAt;
+    internal long Started,LastReplyAt,RedirectAt;
+    internal string Fingerprint="";
+    internal bool Compared;
+    internal FingerprintChange Change;
     internal ModelChoice Applied=ModelChoice.Empty,Context=ModelChoice.Empty,Update=ModelChoice.Empty,Reply=ModelChoice.Empty;
     internal ModelChoice FirstReply=ModelChoice.Empty,OtherReply=ModelChoice.Empty,Prior=ModelChoice.Empty;
     internal ModelChoice From=ModelChoice.Empty,To=ModelChoice.Empty;
@@ -96,6 +109,7 @@ internal sealed class TurnRoute {
     }
     internal void Response(string model,long at){
         LastReplyAt=at;
+        Fingerprint="";Compared=false;
         Reply=new ModelChoice(model,"");
         if(Reply.Model==""){Unlabelled++;return;}
         Responses++;
@@ -109,6 +123,13 @@ internal sealed class RouteCheck {
     internal readonly ModelChoice Target;
     internal ModelChoice ModelDifference=ModelChoice.Empty,ModeDifference=ModelChoice.Empty,EffortDifference=ModelChoice.Empty;
     internal bool Alert {get{return Turn.Redirected||ModelDifference.Known||ModeDifference.Known||EffortDifference.Known;}}
+    internal bool HasDifference {get{return Alert||Turn.Change!=null;}}
+    internal int Priority {get{return Turn.Redirected?4:ModelDifference.Known?3:Alert?2:Turn.Change!=null?1:0;}}
+    internal long NoticeTime(long fallback){
+        if(Turn.Redirected)return Turn.RedirectAt;
+        if(!Alert&&Turn.Change!=null)return Turn.Change.At;
+        return fallback;
+    }
     internal bool Verified {get{return !Alert&&Target.Model!=""&&Turn.Reply.Model!=""&&Turn.Unlabelled==0;}}
     internal string Status {get{
         if(Turn.Redirected)return "已改路由";
@@ -116,7 +137,8 @@ internal sealed class RouteCheck {
         if(ModeDifference.Known)return ModelDifference.Known?"模型与模式不符":"模式不符";
         if(EffortDifference.Known)return ModelDifference.Known?"模型与强度不符":"强度不符";
         if(ModelDifference.Known)return "模型不符";
-        if(Verified)return "模型一致";
+        if(Turn.Change!=null)return "指纹变化";
+        if(Verified)return "记录型号一致";
         if(Turn.Unlabelled>0)return "响应缺少型号";
         if(Turn.Reply.Model!="")return "缺少预期型号";
         return "待核对响应";
@@ -143,13 +165,13 @@ internal sealed class AgentDispatch {
     internal ModelChoice Expected=ModelChoice.Empty;
 }
 internal sealed class AgentRoute {
-    internal string Id,Path,State;
+    internal string Id,Path,State,FilePath;
     internal bool Current,Running,Resumed;
     internal long At;
     internal int Depth;
     internal ModelChoice Dispatch;
     internal RouteCheck Check;
-    internal bool Pending {get{return (Current||Running)&&!Check.Alert&&!Check.Verified;}}
+    internal bool Pending {get{return (Current||Running)&&!Check.HasDifference&&!Check.Verified;}}
     internal string Name {get{return Path!=""?Path.Replace("/root/",""):Id.Substring(0,Math.Min(12,Id.Length));}}
 }
 
@@ -157,11 +179,31 @@ internal partial class Log {
     internal string ParentId="",AgentPath="",EndState="";
     internal TurnRoute Route=new TurnRoute();
     internal TurnRoute PreviousIssue;
+    internal FingerprintChange PreviousChange;
+    string lastFingerprint="",fingerprintModel="";
+    static readonly Regex StampFormat=new Regex(@"\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}\z",RegexOptions.CultureInvariant);
+    internal void RecordResponse(Map data,long at){
+        Route.Response(data.S("model"),at);
+        string model=Route.Reply.Model;
+        // Only an attributed, deduplicated usage record can supply a stamp.
+        // Do not scan arbitrary message text or synthesize one from the model.
+        if(model==""||Id==""||Route.Id==""||data.S("response_id")==""||
+            data.S("thread_id")!=Id||data.S("turn_id")!=Route.Id)return;
+        if(model!=fingerprintModel){lastFingerprint="";fingerprintModel=model;}
+        string stamp=data.S("system_fingerprint");
+        if(stamp==""||stamp.Length>96||!StampFormat.IsMatch(stamp))return;
+        Route.Fingerprint=stamp;
+        Route.Compared=lastFingerprint!="";
+        if(Route.Compared&&stamp!=lastFingerprint&&Route.Change==null)
+            Route.Change=new FingerprintChange(model,lastFingerprint,stamp,at);
+        lastFingerprint=stamp;
+    }
     internal Dictionary<string,AgentDispatch> Dispatches=new Dictionary<string,AgentDispatch>();
     ModelChoice pendingSettings=ModelChoice.Empty;
     internal long HistoryLines,LineNumber;
     internal void BeginRoute(string s,int p,long at){
         if(new RouteCheck(Route,ModelChoice.Empty).Alert)PreviousIssue=Route;
+        if(Route.Change!=null)PreviousChange=Route.Change;
         Route=new TurnRoute{Id=Json.Field(s,"turn_id",p),Root=Json.Field(s,"root_turn_id",p),Started=at,Applied=pendingSettings};
         pendingSettings=ModelChoice.Empty;EndState="";
     }
@@ -202,6 +244,24 @@ internal partial class View {
         return Current==null?null:new RouteCheck(Current.Route,Before);
     }}
     internal bool Alert {get{return (Current!=null&&MainRoute.Alert)||Agents.Any(x=>x.Check.Alert&&(x.Current||x.Running));}}
+    internal bool FingerprintChanged {get{return (Current!=null&&Current.Route.Change!=null)||
+        Agents.Any(x=>x.Check.Turn.Change!=null&&(x.Current||x.Running));}}
+    // Choose a single notice for a burst of records. Stronger evidence can
+    // supersede a previous reminder, including one for the same agent.
+    internal RouteCheck PrimaryIssue(out AgentRoute agent){
+        agent=null;
+        var best=MainRoute;
+        if(best!=null&&!best.HasDifference)best=null;
+        foreach(var row in Agents){
+            var check=row.Check;
+            if(!(row.Current||row.Running)||!check.HasDifference)continue;
+            if(best==null||check.Priority>best.Priority||
+                (check.Priority==best.Priority&&check.NoticeTime(row.At)>best.NoticeTime(agent==null?Current.At:agent.At))){
+                best=check;agent=row;
+            }
+        }
+        return best;
+    }
     internal void CollectAgents(Log root,IEnumerable<Log> records,long now){
         // A thread can have both a live and an archived copy. Select the
         // freshest in one pass without sorting a group per child.
@@ -230,19 +290,20 @@ internal partial class View {
                 if(path==""&&link!=null)path=link.Path;
                 bool current=root.Route.Id!=""&&(turn.Root!=""?turn.Root==root.Route.Id:
                     node.Item3&&link!=null&&link.ParentTurn==parent.Route.Id);
-                long at=Math.Max(child==null?0:child.At,link==null?0:Math.Max(link.Start,link.Finished));
+                long at=Math.Max(Math.Max(child==null?0:child.At,turn.RedirectAt),link==null?0:Math.Max(link.Start,link.Finished));
                 string end=pending?"":child.EndState;
                 if(end==""&&link!=null&&(!reused||child.Started<=link.Finished))end=link.End;
                 bool fresh=at>0&&now-at<900000;
                 bool running=end==""&&fresh&&!pending&&child.Running;
                 var row=new AgentRoute{Id=id,Path=path,Depth=node.Item2+1,Current=current,Running=running,Resumed=reused,At=at,
-                    Dispatch=expected,Check=new RouteCheck(turn,expected),
+                    Dispatch=expected,Check=new RouteCheck(turn,expected),FilePath=pending?null:child.FilePath,
                     State=end!=""?end:running?"运行中":fresh&&pending?"已派发":"状态未明"};
                 Agents.Add(row);
                 if(child!=null)queue.Enqueue(Tuple.Create(child,row.Depth,current));
             }
         }
-        Agents=Agents.OrderByDescending(x=>x.Check.Alert&&(x.Current||x.Running)).ThenByDescending(x=>x.Running)
+        Agents=Agents.OrderByDescending(x=>x.Check.Alert&&(x.Current||x.Running))
+            .ThenByDescending(x=>x.Check.Turn.Change!=null&&(x.Current||x.Running)).ThenByDescending(x=>x.Running)
             .ThenByDescending(x=>x.Current).ThenByDescending(x=>x.State=="已派发").ThenByDescending(x=>x.At).ThenBy(x=>x.Path).ToList();
     }
 }
