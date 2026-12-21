@@ -17,6 +17,16 @@ internal static class InteractionChecks {
         int count=0;
         foreach(double dpi in new double[]{1,1.25,1.5,2,2.5,3})foreach(int x in new[]{12,424,1100})foreach(int y in new[]{38,190,736}){
             var area=new Rectangle(-1920,50,(int)(1240*dpi),(int)(800*dpi));
+            foreach(int pitch in new[]{8,14,26,28}){
+                var strip=new Rectangle(area.Left+12,100,(int)Math.Round(Math.Min(pitch*4+2,pitch*3+20)*dpi),(int)(32*dpi));
+                for(int index=1;index<=4;index++){
+                    var at=new Point(strip.Left+(int)Math.Round(strip.Width*.5+(index-2.5)*pitch*dpi),strip.Top+3);
+                    Expect(HoverState.ChipAt(at,strip,pitch*dpi)==index,"scaled chip hit");
+                    Expect(HoverState.Clicked(index,index,at,at,dpi)&&!HoverState.Clicked(index,0,at,at,dpi),"click release");
+                    Expect(!HoverState.Clicked(index,index,at,new Point(at.X+(int)(4*dpi),at.Y),dpi),"drag became click");
+                }
+                Expect(HoverState.ChipAt(new Point(strip.Right,strip.Top),strip,pitch*dpi)==0,"outside strip");
+            }
             var slot=new Rectangle(area.Left+(int)(x*dpi),area.Top+(int)(y*dpi),(int)(76*dpi),(int)(32*dpi));
             var card=HoverState.Place(slot,area,(int)(320*dpi),(int)(292*dpi),dpi);
             Expect(area.Contains(card)&&!card.IntersectsWith(slot),"bounded on monitor");

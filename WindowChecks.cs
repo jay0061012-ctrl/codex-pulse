@@ -65,6 +65,65 @@ internal partial class Companion {
         Require(peek().Contains("模式不符")&&Dashboard.NoticeText(v).Contains("Persistent  →  Ultra"),"real route warning wins");
         Console.WriteLine("PASS | mode and strength labels in picker, main, child, hover and alerts");
     }
+    static void VerifyCompact(){
+        var panel=new Dashboard();
+        const string model="gpt-6.3-astra";
+        var choice=new ModelChoice(model,"max");
+        var route=new TurnRoute{Context=choice};route.Response(model,1);
+        var v=new View{Current=new Log{Model=model,Route=route,Window=1000,Context=100,Id="main"},Picker=choice};
+        panel.Render(v);panel.Fit(380);panel.Go(7);panel.Render(v,false);
+        var pixels=panel.Mini.Child;
+        for(int i=1;i<=100;i++){
+            var next=new View{Current=v.Current.Snapshot(),Picker=choice};next.Current.Turns=i;
+            panel.Render(next,false);v=next;
+            Require(panel.Mini.Child==pixels,"unrelated counter invalidated the strip");
+        }
+        Require(!ReadLabels(panel.Full).Contains("主会话"),"hidden dashboard retained content");
+        var flyout=panel.Flyout(4);
+        flyout.Measure(new Size(328,750));flyout.Arrange(new Rect(0,0,328,750));flyout.UpdateLayout();
+        Require(ReadLabels(flyout).Contains("100 轮"),"stale compact hover");
+        Require(Enumerable.Range(1,4).Select(panel.ClickPage).SequenceEqual(new[]{5,2,6,3}),"click destinations");
+        v.Current.Context=900;panel.Render(v,false);Require(panel.Mini.Child!=pixels,"context ring stale");
+        pixels=panel.Mini.Child;
+        v.Guard=new ModelChoice(model,"persistent");panel.Render(v,false);
+        Require(panel.Mini.Child!=pixels&&panel.ClickPage(4)==7,"click preference");
+        pixels=panel.Mini.Child;
+        v.Current.Route.Response("gpt-6.2-sol",2);panel.Render(v,false);
+        Require(v.Alert&&panel.Mini.Child!=pixels&&panel.ClickPage(4)==7,"real alert priority");
+        v.Quota=new Limits(null,1);
+        var q=new WindowLimit{Minutes=10080,Remaining=54};v.Quota.Values.Add(q);panel.Render(v,false);
+        pixels=panel.Mini.Child;q.Reset=1;panel.Render(v,false);
+        Require(panel.Mini.Child!=pixels,"expired quota stale");
+        panel.Go(7);panel.Full.Measure(new Size(356,812));panel.Full.Arrange(new Rect(0,0,356,812));panel.Full.UpdateLayout();
+        Require(ReadLabels(panel.Full).Contains("模型不符"),"stale expanded page");
+        Require(ModelTracker.PollDelay(false,false)<450&&ModelTracker.PollDelay(true,true)<ModelTracker.PollDelay(true,false)&&
+            ModelTracker.PollDelay(true,false)<ModelTracker.PollDelay(false,false),"tracking intervals");
+        Console.WriteLine("PASS | 100 compact refreshes without redraw, live hover, warning priority, quota expiry, reopen");
+    }
+    void VerifyScrollMemory(){
+        Func<string,View> snapshot=id=>new View{Current=new Log{Id=id,Account="fixture",Model="gpt-6.3-astra",Context=100,Window=1000}};
+        var area=new D.Rectangle(0,0,(int)(700*dpi),(int)(400*dpi));
+        var slot=new D.Rectangle(250,area.Height/2,40,30);
+        ui.Render(snapshot("a"),false);ShowCard(4,slot,area);fly.UpdateLayout();
+        var scroll=fly.Content as ScrollViewer;
+        Require(scroll!=null&&scroll.ScrollableHeight>45,"card should be clipped");
+        scroll.ScrollToVerticalOffset(42);fly.UpdateLayout();
+        var content=scroll.Content;
+        for(int i=0;i<12;i++){slot.X+=4;ShowCard(4,slot,area);}
+        Require(scroll.Content==content&&fly.Content==scroll,"card rebuilt on translation");
+        for(int i=0;i<3;i++){
+            ui.Render(snapshot("a"),false);ShowCard(4,slot,area);fly.UpdateLayout();
+            Require(scroll.Content!=content&&Math.Abs(scroll.VerticalOffset-42)<1,"scroll lost on refresh");
+            content=scroll.Content;
+        }
+        ui.Render(snapshot("b"),false);ShowCard(4,slot,area);fly.UpdateLayout();
+        Require(scroll.VerticalOffset==0,"scroll leaked to another chat");
+        area.Height*=3;ShowCard(4,slot,area);fly.UpdateLayout();
+        Require(fly.Content is Border,"clipping not removed");
+        area.Height/=3;ShowCard(4,slot,area);fly.UpdateLayout();
+        Require(fly.Content is ScrollViewer,"clipping not restored");
+        Console.WriteLine("PASS | stationary contents on movement, clipping transitions, scroll preservation and navigation reset");
+    }
     static void VerifyStatusBars(){
         var screen=new D.Rectangle(0,0,3840,2070);
         var panel=new D.Rectangle(2925,40,890,1975);
@@ -153,8 +212,13 @@ internal partial class Companion {
         Console.WriteLine("PASS | collapsed trend / WPF toggles / gaps / tooltip / refresh / account change");
     }
     static Window TestWindow(double w,double h){
-        return new Window{Width=w,Height=h,Left=32,Top=32,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
+        var window=new Window{Width=w,Height=h,Left=32,Top=32,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
             ShowInTaskbar=false,ShowActivated=false,AllowsTransparency=true,Opacity=0,IsHitTestVisible=false};
+        // ShowActivated only applies at creation. Keep the invisible host out
+        // of Windows' fallback activation list when another program closes.
+        var hTest=new System.Windows.Interop.WindowInteropHelper(window).EnsureHandle();
+        SetStyleOf(hTest,-20,new IntPtr(StyleOf(hTest,-20).ToInt64()|0x08000080L));
+        return window;
     }
     static void AwaitControl(Func<bool> done,string message){
         var elapsed=System.Diagnostics.Stopwatch.StartNew();
@@ -165,6 +229,28 @@ internal partial class Companion {
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern IntPtr GetParent(IntPtr h);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr h,int msg,IntPtr w,IntPtr l);
+    void VerifyClicks(){
+        IntPtr handle=StripHandle;R r;
+        Require(Pid(handle)==pid&&GetParent(handle)==host&&Pid(host)==pid,"test windows only");
+        Require(GetWindowRect(handle,out r),"click test bounds");
+        var old=ui.Details;int requested=0;
+        ui.Details=page=>requested=page;
+        try{
+            ui.Render(new View{Current=new Log()},false);
+            int[] pages={5,2,6,3};
+            for(int i=0;i<4;i++){
+                int x=(int)Math.Round(r.Width*.5+(i-1.5)*ui.Pitch*dpi);
+                var xy=new IntPtr(x|((r.Height/2)<<16));
+                requested=0;
+                Require(PostMessage(handle,0x201,new IntPtr(1),xy)&&PostMessage(handle,0x202,IntPtr.Zero,xy),"post click");
+                AwaitControl(()=>requested!=0,"no click delivered");
+                Require(requested==pages[i],"native click wrong target");
+            }
+        }finally{ui.Details=old;}
+        Console.WriteLine("PASS | all four native clicks on the test process's own child window");
+    }
     void WaitForLayout(){
         AwaitControl(delegate{
             R rect;
@@ -186,7 +272,7 @@ internal partial class Companion {
         VerifyNotice(foreground);
         win=TestWindow(106,32);
         hwnd=new System.Windows.Interop.WindowInteropHelper(win).EnsureHandle();
-        inline=new InlineControl(delegate{});
+        inline=new InlineControl(InlineMouse);
         Position();Require(!CanShow(),"inline without a verified picker");
         int n=0;IntPtr first=IntPtr.Zero;
         foreach(int x in new[]{470,496,470})foreach(bool native in new[]{false,true,false}){
@@ -223,6 +309,7 @@ internal partial class Companion {
             Require(ui.Inline&&ui.Pitch==pitch&&StripVisible&&((Panel)ui.Mini.Child).Children.Count==4,"narrow toolbar");
         }
         Require(first==StripHandle,"child handle changed");
+        VerifyClicks();
         Console.WriteLine("PASS | WS_CHILD / 100 moves and resizes / compact widths / 10s missing position / same HWND");
         var signal=new ComposerPresence();
         Require(!signal.Visible,"showed before verifying composer");
@@ -241,7 +328,7 @@ internal partial class Companion {
             SettingsPage(false);PlaceStrip();WaitForLayout();first=StripHandle;
         }
         Console.WriteLine("PASS | no strip in settings, repeated refresh, return to chat / transient missing controls");
-        Require(GetForegroundWindow()==foreground,"anchor test changed focus");
+        RequireNoActivation(foreground,"anchor test changed focus");
         Console.WriteLine("PASS | "+n+" WPF icon centres, model width / native ring at "+dpi+"x");
         inline.Clear();AwaitControl(()=>!IsWindow(first),"orphan control");
         inline.Dispose();
@@ -254,7 +341,7 @@ internal partial class Companion {
         Require(notice.IsVisible&&(style&0x080000A0L)==0x080000A0L&&!notice.IsHitTestVisible,"alert activation or mouse capture");
         Require(ReadLabels(notice).Contains("GPT-6.2 Sol")&&ReadLabels(notice).Contains("Max")&&
             ReadLabels(notice).Contains("发送前提醒")&&!ReadLabels(notice).Contains("路由检测"),"advisory labels");
-        Require(foreground==GetForegroundWindow(),"notice stole focus");
+        RequireNoActivation(foreground,"notice stole focus");
         notice.Close();notice=null;
         Console.WriteLine("PASS | non-activating click-through route warning and expected/current labels");
     }
@@ -278,9 +365,30 @@ internal partial class Companion {
         }
         Console.WriteLine("Live picker | no accessible model button in the current desktop view");
     }
+    // Track every activation of a test-owned window, including a transient
+    // activation between assertions. Other applications can switch normally.
+    bool activated;
+    int externalSwitches;
+    void RequireNoActivation(IntPtr previous,string label){
+        var current=GetForegroundWindow();
+        Require(!activated&&(current==IntPtr.Zero||Pid(current)!=pid),label);
+        if(current!=previous)externalSwitches++;
+    }
     public void VerifyWindows(){
+        ForegroundEvent watch=delegate{activated=true;};
+        var hook=SetWinEventHook(3,3,IntPtr.Zero,watch,(uint)pid,0,0);
+        Require(hook!=IntPtr.Zero,"could not observe test process activations");
+        try{
+            RunWindowChecks();
+            System.Windows.Forms.Application.DoEvents();
+            Require(!activated,"test window took focus between checks");
+            Console.WriteLine("PASS | zero test activations, external focus changes observed at {0} checkpoints",externalSwitches);
+        }finally{UnhookWinEvent(hook);GC.KeepAlive(watch);}
+    }
+    void RunWindowChecks(){
         VerifyLocalPicker();
         VerifyPersistent();
+        VerifyCompact();
         VerifyStatusBars();
         VerifyWeeklyQuota();
         VerifyTrend();
@@ -297,7 +405,7 @@ internal partial class Companion {
             p.X=(int)((118+26*i)*dpi);InspectAt(p,bar);fly.UpdateLayout();
             R rect;GetWindowRect(flyHandle,out rect);
             Require(shown==i+1&&fly.IsVisible,"card did not appear");
-            Require(GetForegroundWindow()==fg,"changed focus");
+            RequireNoActivation(fg,"changed focus");
             Require((StyleOf(flyHandle,-20).ToInt64()&0x08000000)!=0,"noactivate flag");
             Require(Math.Abs(rect.Width-flyBounds.Width)<=1&&Math.Abs(rect.Height-flyBounds.Height)<=1,"size mismatch");
             Require(rect.Bottom<=bar.Top,"position");
@@ -321,7 +429,8 @@ internal partial class Companion {
         }
         ui.Render(c.Read("",DateTime.Now,""));InspectAt(p,bar);fly.UpdateLayout();
         Require(ReadLabels(fly).Contains("正在匹配")&&!ReadLabels(fly).Contains(" tokens"),"unmatched dialog retained old values");
-        Require(GetForegroundWindow()==fg,"context switch changed focus");
+        VerifyScrollMemory();
+        RequireNoActivation(fg,"context switch changed focus");
         ClearHover();VerifyAnchor();fly.Close();Console.WriteLine("PASS | four popovers / switch / gap / dismissal / reentry");
     }
 }

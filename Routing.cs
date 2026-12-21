@@ -149,6 +149,7 @@ internal sealed class AgentRoute {
     internal int Depth;
     internal ModelChoice Dispatch;
     internal RouteCheck Check;
+    internal bool Pending {get{return (Current||Running)&&!Check.Alert&&!Check.Verified;}}
     internal string Name {get{return Path!=""?Path.Replace("/root/",""):Id.Substring(0,Math.Min(12,Id.Length));}}
 }
 
@@ -202,8 +203,14 @@ internal partial class View {
     }}
     internal bool Alert {get{return (Current!=null&&MainRoute.Alert)||Agents.Any(x=>x.Check.Alert&&(x.Current||x.Running));}}
     internal void CollectAgents(Log root,IEnumerable<Log> records,long now){
-        var children=records.Where(x=>x.Child&&x.Account==root.Account&&x.Id!="")
-            .GroupBy(x=>x.Id).ToDictionary(g=>g.Key,g=>g.OrderByDescending(x=>x.At).First());
+        // A thread can have both a live and an archived copy. Select the
+        // freshest in one pass without sorting a group per child.
+        var children=new Dictionary<string,Log>();
+        foreach(var item in records){
+            if(!item.Child||item.Account!=root.Account||item.Id=="")continue;
+            Log existing;
+            if(!children.TryGetValue(item.Id,out existing)||item.At>existing.At)children[item.Id]=item;
+        }
         var links=children.Values.ToLookup(x=>x.ParentId);
         var seen=new HashSet<string>{root.Id};
         var queue=new Queue<Tuple<Log,int,bool>>();

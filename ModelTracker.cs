@@ -57,6 +57,7 @@ internal sealed class ModelTracker : IDisposable {
     }
     internal Dock Follow(IntPtr window,int pid,double dpi,bool native,bool active){
         var t=target;
+        bool resume=active&&!foreground;
         foreground=active;
         if(window==IntPtr.Zero){
             if(t!=null){target=null;latest=null;changed.Set();}
@@ -66,6 +67,7 @@ internal sealed class ModelTracker : IDisposable {
             target=new Target{Handle=window,Pid=pid,Dpi=dpi,Native=native};
             changed.Set();return null;
         }
+        if(resume)Wake();
         var f=latest;
         return f!=null&&f.For==t&&clock.ElapsedMilliseconds-f.At<450?f.Geometry:null;
     }
@@ -154,6 +156,11 @@ internal sealed class ModelTracker : IDisposable {
             ModelMid=mid+(int)Math.Round(.8*scale),LastIcon=last,Picker=picker,NativeRing=t.Native,
             ComposerRight=(int)Math.Round(row.Right),Scale=scale};
     }
+    // Keep idle geometry reads sparse. Foreground row/selection samples
+    // still arrive about every 160 ms, with a brief burst during motion.
+    internal static int PollDelay(bool active,bool moving){
+        return active?(moving?4:40):200;
+    }
     void Watch(){
         Target bound=null;long fastUntil=0;
         while(!stopped){
@@ -172,7 +179,7 @@ internal sealed class ModelTracker : IDisposable {
                     if(geometry==null){Forget();changed.WaitOne(25);continue;}
                     if(t!=target||stopped)continue;
                     // An animation can advance between the row and selector reads.
-                    if(moved&&model!=button.Current.BoundingRectangle)continue;
+                    if(moved&&model!=button.Current.BoundingRectangle){changed.WaitOne(PollDelay(foreground,true));continue;}
                     priorBounds=model;checkRow=now+150;
                     ModelChoice selected=ModelChoice.Empty;
                     try{selected=ModelChoice.ParsePicker(button.Current.Name);}catch(ElementNotAvailableException){}
@@ -184,7 +191,7 @@ internal sealed class ModelTracker : IDisposable {
                         notify();
                     }
                 }
-                changed.WaitOne(now<fastUntil||now<Interlocked.Read(ref boostUntil)?4:foreground?12:32);
+                changed.WaitOne(PollDelay(foreground,now<fastUntil||now<Interlocked.Read(ref boostUntil)));
             }catch(Exception){
                 // Electron can replace the entire composer while a pane opens.
                 // The WPF window keeps its last valid position during reacquisition.

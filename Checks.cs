@@ -223,6 +223,27 @@ class Checks {
             v=reader.Read("one",dt);
             Check(v.Manual&&v.Today.Total==240&&v.AccountToday.Total==360&&v.Current.Sum.Total==240&&v.Current.FinishedOutput==40&&v.Current.Ttft.Single()==300,"incremental finalization");
             Check(reader.Read("",dt.AddMonths(1)).Month.Total==0,"month rollover");
+            using(var writer=new FileStream(a,FileMode.Append,FileAccess.Write,FileShare.ReadWrite)){
+                byte[] line=Encoding.UTF8.GetBytes(Record("a3",12));
+                writer.Write(line,0,line.Length-1);writer.Flush();
+                Check(!reader.Refresh("one"),"open writer partial record");
+                writer.WriteByte(10);writer.Flush();
+                Check(reader.Refresh("one")&&reader.Read("one",dt).Current.Sum.Total==360,"visible append before close");
+            }
+            var midnight=dt.Date;
+            Func<string,DateTime,string> stamp=(id,local)=>Record(id,0).Replace("2026-12-13T12:00:00.000Z",
+                local.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'",CultureInfo.InvariantCulture));
+            var month=midnight.AddDays(1-midnight.Day);
+            File.WriteAllText(c,"");
+            Check(reader.Refresh()&&reader.Read("one",dt).AccountMonth.Total==360,"reset truncated child");
+            File.WriteAllText(c,meta.Replace("one","three").Replace("\"user\"","\"subagent\"")+
+                stamp("old",month.AddMilliseconds(-1))+stamp("first",month)+stamp("last",midnight.AddMilliseconds(-1))+
+                stamp("today",midnight)+stamp("tomorrow",midnight.AddDays(1)));
+            Check(reader.Refresh(),"updated child");
+            v=reader.Read("one",dt);
+            Check(v.AccountToday.Total==480&&v.AccountMonth.Total==720,"local month and day boundaries");
+            File.Delete(c);
+            Check(reader.Refresh()&&reader.Read("one",dt).AccountMonth.Total==360,"remove old file");
             File.WriteAllText(a,meta+q+q);reader.Refresh();v=reader.Read("",dt);
             Check(v.Current.Sum.Total==120&&v.Current.Window==1000,"legacy counts and truncated logs");
             Console.WriteLine("PASS | complete / partial / long lines, timestamps, rates, limits, dedup, mixed accounts, nested sessions, rollover, truncation, legacy records");

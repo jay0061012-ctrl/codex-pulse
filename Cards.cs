@@ -33,8 +33,8 @@ internal partial class Dashboard {
         TextOptions.SetTextRenderingMode(Mini,TextRenderingMode.Grayscale);
         ToolTipService.SetIsEnabled(Mini,false);
     }
-    public void Go(int page){Page=page;scroll.ScrollToTop();Render(V);}
-    public void Render(View v){
+    public void Go(int page){Page=page;Render(V);scroll.ScrollToTop();}
+    public void Render(View v,bool expanded=true){
         if(Page!=7||V==null||V.Current==null||v==null||v.Current==null||
             v.Current.Account!=V.Current.Account||v.Current.Id!=V.Current.Id){
             agentFilter=agentPage=0;
@@ -42,6 +42,13 @@ internal partial class Dashboard {
         if(Page!=6||V==null||V.Current==null||v==null||v.Current==null||
             v.Current.Account!=V.Current.Account||v.Current.Id!=V.Current.Id)trendOpen=previousWeek=false;
         V=v;Log l=v==null?null:v.Current;
+        MakeStrip();
+        // Flyouts and notices use V directly. Drop the inactive page, including
+        // action closures that reference the last conversation or quota history.
+        if(!expanded){
+            if(top.Child!=null){top.Child=foot.Child=null;scroll.Content=null;updated=null;}
+            return;
+        }
         var title=Page==0?Row(Icon("pulse",16,Sub),Margin(Txt("Codex Pulse",16,Text,true),8)):
             Row(ActionBox(Icon("back",17),()=>Go(0),"返回仪表盘",Muted,6,6),Margin(Txt(new[]{"","选择会话","用量明细","上下文详情","面板设置","速度详情","额度详情","模型路由与子代理"}[Page],15,Text,true),9));
         var buttons=Row(ActionBox(Icon("pin",17,Pinned?Blue:Sub),TogglePin,Pinned?"取消固定，点击聊天时收起":"展开后保持面板打开",Pinned?"#28354A":"#00000000",6,6),
@@ -76,7 +83,6 @@ internal partial class Dashboard {
         updated=Txt("",12,Dim);UpdateClock();
         foot.Child=Margin(Pair(Row(Margin(Dot(l!=null&&l.Running?Green:Dim,6),0,0,6),updated),
             ActionBox(Row(Icon("refresh",13,Sub),Margin(Txt("刷新",11.5,Sub),4)),Rescan,"立即刷新本机数据")),16,2,11,7);
-        MakeStrip();
     }
     public void UpdateClock(){
         if(updated==null)return;Log l=V==null?null:V.Current;
@@ -218,7 +224,7 @@ internal partial class Dashboard {
             ActionBox(Pair(Txt("随 Codex 启动"),Txt(StartWithCodex==null?"未确认":StartWithCodex==true?"开":"关",13,Blue)),SwitchCodexStart,"打开 Codex 时自动启动仪表盘",Card,1,8),
             Div(6),ActionBox(Pair(Txt("登录 Windows 后启动"),Txt(AutoStart?"开":"关",13,Blue)),SwitchStart,"仅控制 Codex Pulse",Card,1,8),
             Div(6),ActionBox(Pair(Txt("退出 Codex Pulse",13,"#FDA4A4"),Icon("close",16,Sub)),Exit,"关闭面板并退出后台进程",Card,1,8)));
-            c.Children.Add(Tile(Heading("info","本机统计",Txt("v2.9.3",12,Dim)),Div(),
+            c.Children.Add(Tile(Heading("info","本机统计",Txt("v2.9.4",12,Dim)),Div(),
             Note("根据本机 Codex 桌面日志中的窗口和对话编号匹配会话记录。不读取凭据，不向网络发送数据。",12.5,Sub),
             Margin(Note("悬停查看数据，右键图标可打开总览和设置。随 Codex 静默启动，不显示托盘图标。"),0,10)));
     }

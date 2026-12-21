@@ -34,12 +34,13 @@ internal partial class Dashboard {
         return name+mode+(option.Effort!=""?"  ·  "+FixedEffort(option):"");
     }
     static string RouteTone(RouteCheck check){return check.Alert?Red:check.Verified?Green:Dim;}
-    static string Summary(View v){
+    static string Summary(View v,int pending){
         var main=v.MainRoute;
         if(main!=null&&main.Alert)return main.Status;
         int issues=v.Agents.Count(x=>x.Check.Alert&&(x.Current||x.Running));
         if(issues>0)return issues+" 个子代理有差异";
         if(v.PreferenceDiffers)return "预检 · 固定值不同";
+        if(pending>0)return pending+" 个子代理待核对";
         return main==null?"等待对话":main.Status;
     }
     static string Difference(RouteCheck check){
@@ -75,10 +76,11 @@ internal partial class Dashboard {
             Margin(Note(NoticeText(v),13,Text),0,6)),Card,12,14,12,alert?"#884A52":"#795832");
     }
     Border RoutingLink(bool hover){
-        string status=Summary(V);
+        int pending=V.Agents.Count(x=>x.Pending);
+        string status=Summary(V,pending);
         int total=V.Agents.Count(x=>x.Current||x.Running);
         int live=V.Agents.Count(x=>x.Running);
-        string color=V.Alert?Red:V.PreferenceDiffers?Amber:V.MainRoute!=null&&V.MainRoute.Verified?Green:Sub;
+        string color=V.Alert?Red:V.PreferenceDiffers?Amber:pending>0?Blue:V.MainRoute!=null&&V.MainRoute.Verified?Green:Sub;
         string name=hover?"模型路由":"模型路由与子代理";
         var first=Pair(Row(Icon(V.Alert?"warning":"route",16,V.Alert?Red:Blue),Margin(Txt(name,13,Text,true),6)),
             Row(Txt(status,12,color,true),Margin(Icon("right",13,color),4)));
@@ -168,9 +170,12 @@ internal partial class Dashboard {
     void AddAgents(StackPanel c){
         var list=V.Agents;
         int live=list.Count(x=>x.Running),current=list.Count(x=>x.Current||x.Running),alerts=list.Count(x=>x.Check.Alert);
+        int pending=list.Count(x=>x.Pending);
         var agents=Col(Heading("chat","子代理",Txt(live+" 个运行中",12,live>0?Green:Dim)),
-            Margin(Cells(FilterButton(0,"本轮 "+current),FilterButton(1,"全部 "+list.Count),FilterButton(2,"差异 "+alerts)),0,10));
-        var filtered=list.Where(x=>agentFilter==0?x.Current||x.Running:agentFilter==1||x.Check.Alert).ToList();
+            Margin(Cells(FilterButton(0,"本轮 "+current),FilterButton(1,"全部 "+list.Count),
+                FilterButton(3,"待核对 "+pending),FilterButton(2,"差异 "+alerts)),0,10));
+        var filtered=list.Where(x=>agentFilter==1||(agentFilter==0&&(x.Current||x.Running))||
+            (agentFilter==2&&x.Check.Alert)||(agentFilter==3&&x.Pending)).ToList();
         int pages=(filtered.Count+PageSize-1)/PageSize;
         agentPage=Math.Max(0,Math.Min(agentPage,pages-1));
         if(pages>1){
@@ -180,7 +185,7 @@ internal partial class Dashboard {
             if(!prev.IsEnabled)prev.Opacity=.4;if(!next.IsEnabled)next.Opacity=.4;
             agents.Children.Add(Margin(Pair(Txt("第 "+(agentPage+1)+" / "+pages+" 页",12,Dim),Row(prev,Margin(next,8))),0,6));
         }
-        if(filtered.Count==0)agents.Children.Add(Margin(Note(agentFilter==2?"没有检测到差异。":agentFilter==0&&list.Count>0?"本轮暂无子代理，可在「全部」查看之前的任务。":"暂无子代理记录。"),0,10));
+        if(filtered.Count==0)agents.Children.Add(Margin(Note(agentFilter==2?"没有检测到差异。":agentFilter==3?"本轮没有待核对的子代理。":agentFilter==0&&list.Count>0?"本轮暂无子代理，可在「全部」查看之前的任务。":"暂无子代理记录。"),0,10));
         foreach(var agent in filtered.Skip(agentPage*PageSize).Take(PageSize)){
             var a=agent.Check;
             agents.Children.Add(Div(8));

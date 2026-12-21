@@ -81,6 +81,9 @@ class Preview {
     static void RoutePreview(){
         ModePreview();
         var example=RoutingChecks.PreferenceExample();
+        example.Desktop=true;
+        var log=example.Current;
+        log.Window=258400;log.Context=86300;log.Turns=1;log.Users=1;log.Commands=5;log.Replies=2;log.Thinking=3;
         var panel=new Dashboard();panel.Render(example);panel.Go(7);
         Png(panel.Full,356,790,"guard-vs-route",2);
         Png(Dashboard.NoticeCard(example),328,double.PositiveInfinity,"guard-notice",2);
@@ -88,6 +91,11 @@ class Preview {
         ModelChoice updated=ModelChoice.Empty;panel.SetGuard=choice=>updated=choice;
         Press(panel,"按当前选择固定");
         Checks.Check(updated.Same(example.Picker)&&!example.Alert,"explicit update uses picker");
+        example.Guard=ModelChoice.Empty;panel.Render(example);
+        Png(panel.Flyout(4),328,double.PositiveInfinity,"pending-hover",2);
+        Press(panel,"子代理筛选 · 待核对");
+        Png(panel.Full,356,790,"pending-agents",2);
+        Checks.Check(AutomationProperties.GetItemStatus(FindLink(panel.Full,"子代理筛选 · 待核对"))=="已选择","pending filter");
         var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-preview-"+Guid.NewGuid().ToString("N")));
         try{
             var view=RoutingChecks.Fixture(dir.FullName,128);
@@ -112,6 +120,8 @@ class Preview {
             Png(ui.Full,356,812,"route-guard",2);
             Press(ui,"取消固定");Checks.Check(!guard.Known,"unset guard");
             Press(ui,"下一页子代理");Press(ui,"上一页子代理");
+            Press(ui,"子代理筛选 · 待核对");ui.Render(view);
+            Checks.Check(FindLink(ui.Full,"下一页子代理")==null,"only one pending child among 128");
             Press(ui,"子代理筛选 · 差异");ui.Render(view);
             ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
             Checks.Check(AutomationProperties.GetItemStatus(FindLink(ui.Full,"子代理筛选 · 差异"))=="已选择","filter survived refresh");

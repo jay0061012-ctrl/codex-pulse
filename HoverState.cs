@@ -9,6 +9,14 @@ internal sealed class HoverState {
     long due=-1,close=-1,warm=-1;
     public int Active {get; private set;}
     public bool Tracking {get{return Active>0||waiting>0;}}
+    public static int ChipAt(Point pt,Rectangle strip,double stride){
+        if(stride<=0||!strip.Contains(pt))return 0;
+        double origin=strip.Left+strip.Width*.5-stride*2;
+        return 1+Math.Max(0,Math.Min(3,(int)Math.Floor((pt.X-origin)/stride)));
+    }
+    public static bool Clicked(int start,int end,Point down,Point up,double dpi){
+        return start>0&&start==end&&Math.Abs(down.X-up.X)+Math.Abs(down.Y-up.Y)<4*dpi;
+    }
     public void Reset(){Active=waiting=0;due=close=warm=-1;}
     public int Update(long now,int item,bool onCard){
         if(Active>0&&close>=0&&now>=close){Active=0;close=-1;}

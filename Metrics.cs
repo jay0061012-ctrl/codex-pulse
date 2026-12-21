@@ -285,17 +285,22 @@ internal class Catalog {
     long lastIndex;
     Dictionary<string,string> titles=new Dictionary<string,string>();
     public Catalog(string home){Home=home;}
-    public bool Refresh(){
+    public bool Refresh(string visibleId=null){
         int oldErrors=Errors;Errors=0;bool changed=false;
         HashSet<string> paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(string dir in new[]{"sessions","archived_sessions"}){
             string path=Path.Combine(Home,dir);if(!Directory.Exists(path))continue;
             try{
-                foreach(string f in Directory.EnumerateFiles(path,"rollout-*.jsonl",SearchOption.AllDirectories)) {
+                foreach(var file in new DirectoryInfo(path).EnumerateFiles("rollout-*.jsonl",SearchOption.AllDirectories)) {
+                    string f=file.FullName;
                     paths.Add(f);
                     try {
-                        long size=new FileInfo(f).Length;Log l;
-                        if(!logs.TryGetValue(f,out l)||size<l.Offset) {l=new Log{FilePath=f,Archived=dir!="sessions"};logs[f]=l;changed=true;}
+                        Log l;logs.TryGetValue(f,out l);
+                        // Reuse directory metadata for history. An open writer's
+                        // directory entry may lag behind on Windows.
+                        if(l==null||l.Running||l.Id==visibleId||l.Offset==0||file.Length!=l.Offset)file.Refresh();
+                        long size=file.Length;
+                        if(l==null||size<l.Offset) {l=new Log{FilePath=f,Archived=dir!="sessions"};logs[f]=l;changed=true;}
                         if(size>l.Offset)changed|=l.Update(buf,line);
                     } catch(IOException){Errors++;}catch(UnauthorizedAccessException){Errors++;}
                 }
@@ -358,12 +363,15 @@ internal class Catalog {
             t.Add(s.T);
         }
         // Cross-chat totals only appear under explicitly shared account details.
+        long monthStart=new DateTimeOffset(new DateTime(now.Year,now.Month,1)).ToUnixTimeMilliseconds();
+        long today=new DateTimeOffset(now.Date).ToUnixTimeMilliseconds();
+        long tomorrow=new DateTimeOffset(now.Date.AddDays(1)).ToUnixTimeMilliseconds();
         foreach(Log l in logs.Values.Where(l=>l.Account==account)){
             if(l.Quota!=null&&(v.Quota==null||l.Quota.At>v.Quota.At))v.Quota=l.Quota;
+            if(l.At<monthStart)continue;
             foreach(Sample s in l.Samples){
-                DateTime date=DateTimeOffset.FromUnixTimeMilliseconds(s.At).LocalDateTime.Date;
-                if(date.Year!=now.Year||date.Month!=now.Month||date>now.Date||!ids.Add(s.Id))continue;
-                if(date==now.Date)v.AccountToday.Add(s.T);
+                if(s.At<monthStart||s.At>=tomorrow||!ids.Add(s.Id))continue;
+                if(s.At>=today)v.AccountToday.Add(s.T);
                 v.AccountMonth.Add(s.T);
             }
         }
@@ -371,7 +379,7 @@ internal class Catalog {
         // weekly counter baseline. Never enumerate live log lists on the UI thread.
         long at=new DateTimeOffset(now).ToUnixTimeSeconds();
         long since=new DateTimeOffset(Week.FirstDay(now,true)).ToUnixTimeSeconds()-7*86400L-60;
-        var history=logs.Values.Where(x=>x.Account==account).SelectMany(x=>x.Weekly)
+        var history=logs.Values.Where(x=>x.Account==account&&x.At>=since*1000).SelectMany(x=>x.Weekly)
             .Where(p=>p.At>=since&&p.At<=at).ToArray();
         if(history.Length>0)v.QuotaTrend=new Lazy<Dictionary<DateTime,List<double>>>(()=>Week.Trend(history,at));
         if(v.Quota!=null)v.Forecast=Week.Build(history,v.Quota.Values.FirstOrDefault(x=>x.Minutes==10080),at);

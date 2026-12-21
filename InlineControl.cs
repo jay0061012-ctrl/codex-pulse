@@ -21,13 +21,14 @@ internal sealed class InlineControl : IDisposable {
     [DllImport("user32.dll")]static extern IntPtr GetWindow(IntPtr h,int cmd);
     [DllImport("user32.dll")]static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
     [DllImport("user32.dll")]static extern bool ScreenToClient(IntPtr h,ref D.Point pt);
+    [DllImport("user32.dll")]static extern bool ClientToScreen(IntPtr h,ref D.Point pt);
     [DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,int flags);
     [DllImport("user32.dll")]static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
     [DllImport("user32.dll")]static extern IntPtr GetThreadDpiAwarenessContext();
     [DllImport("user32.dll")]static extern bool AreDpiAwarenessContextsEqual(IntPtr a,IntPtr b);
     sealed class ChildWindow : F.NativeWindow {
-        readonly Action<int> signal;
-        internal ChildWindow(IntPtr parent,Action<int> callback){
+        readonly Action<int,D.Point> signal;
+        internal ChildWindow(IntPtr parent,Action<int,D.Point> callback){
             signal=callback;
             CreateHandle(new F.CreateParams{Parent=parent,Caption="Codex Pulse · 内嵌状态条",
                 Style=Child|ClipSiblings,ExStyle=Direct|NoActivate|NoParentNotify,
@@ -37,8 +38,15 @@ internal sealed class InlineControl : IDisposable {
             switch(m.Msg){
                 case 0x14: case 0x84: m.Result=new IntPtr(1);return; // No background erase, HTCLIENT
                 case 0x21: m.Result=new IntPtr(3);return; // MA_NOACTIVATE
-                case 0x200: case 0x202: case 0x205: signal(m.Msg);return;
-                case 0x201: case 0x204: case 0x7b: return;
+                case 0x201: case 0x202:
+                    // Use the message coordinates, not the cursor's later
+                    // position when the WPF dispatcher processes the click.
+                    long xy=m.LParam.ToInt64();
+                    var pt=new D.Point((short)xy,(short)(xy>>16));
+                    if(ClientToScreen(Handle,ref pt))signal(m.Msg,pt);
+                    return;
+                case 0x200: case 0x205: signal(m.Msg,D.Point.Empty);return;
+                case 0x204: case 0x7b: return;
             }
             base.WndProc(ref m);
         }
@@ -50,7 +58,7 @@ internal sealed class InlineControl : IDisposable {
         internal byte[] Pixels;
     }
     readonly object gate=new object();
-    readonly Action<int> mouse;
+    readonly Action<int,D.Point> mouse;
     Dispatcher pump;
     bool queued,stopped;
     Frame pending,displayed;
@@ -58,7 +66,7 @@ internal sealed class InlineControl : IDisposable {
     InlineSurface canvas;
     IntPtr handle;
     internal IntPtr Handle{get{return Interlocked.CompareExchange(ref handle,IntPtr.Zero,IntPtr.Zero);}}
-    internal InlineControl(Action<int> onMouse){
+    internal InlineControl(Action<int,D.Point> onMouse){
         mouse=onMouse;
         var thread=new Thread(Run){Name="Pulse inline control",IsBackground=true};
         thread.SetApartmentState(ApartmentState.STA);

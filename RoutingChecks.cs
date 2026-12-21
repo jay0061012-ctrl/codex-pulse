@@ -196,13 +196,15 @@ internal static class RoutingChecks {
             Test(good.Check.Verified&&good.Check.Turn.Responses==1&&good.Check.Turn.Config.Effort=="low"&&good.State=="已完成","forked history / child model independent");
             Test(bad.Name=="build"&&bad.Check.ModelDifference.Model==B&&bad.Check.EffortDifference.Effort=="high"&&bad.Running&&v.Alert,"per-agent check");
             var waiting=v.Agents.Single(x=>x.Name=="verify");
-            Test(!waiting.Running&&waiting.State=="已派发"&&!waiting.Check.Verified&&!waiting.Check.Alert&&!waiting.Check.Turn.Reply.Known&&waiting.Dispatch.Effort=="medium","missing rollout");
+            Test(!waiting.Running&&waiting.Pending&&waiting.State=="已派发"&&!waiting.Check.Turn.Reply.Known&&waiting.Dispatch.Effort=="medium","missing rollout");
+            Test(v.Agents.Count(x=>x.Pending)==1&&!bad.Pending&&!good.Pending,"pending excludes verified and mismatched agents");
             Test(v.Choices.Count==1&&v.AccountToday.Total==240+127*120,"account totals");
             var old=new Log{Id="r",Account="a",Route=new TurnRoute{Id="z"}};
             var child=new Log{Id="c",ParentId="r",Child=true,Account="a",Running=true,At=10,Route=new TurnRoute{Root="z"}};
             var nested=new Log{Id="nested",ParentId="c",Child=true,Account="a",Route=new TurnRoute{Root="z"},EndState="已中断"};
             var foreign=new Log{Id="x",ParentId="r",Child=true,Account="b"};
-            var view=new View();view.CollectAgents(old,new[]{old,child,nested,foreign},1000000);
+            var stale=new Log{Id="c",ParentId="r",Child=true,Account="a",At=3,Archived=true,EndState="已完成"};
+            var view=new View();view.CollectAgents(old,new[]{old,stale,child,nested,foreign},1000000);
             Test(view.Agents.Count==2&&view.Agents.Any(x=>x.Depth==2&&x.State=="已中断")&&view.Agents.Any(x=>x.Id=="c"&&x.State=="状态未明"),"nested / stale / account isolation");
             Console.WriteLine("PASS | 128 agents, copy boundary, fork/parent, missing file, account isolation and stale status");
         }finally{

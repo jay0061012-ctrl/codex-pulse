@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.9.3.0")]
+[assembly: AssemblyVersion("2.9.4.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -104,7 +104,7 @@ internal partial class Companion {
     DateTime exitAfter=DateTime.MaxValue;
     R lastFrame;
     bool standalone,open,dragging,pressed,menuUp,wasActive,shutdown,reading,dirty=true,reload;
-    D.Point down;int oldx,oldy;
+    D.Point down;int oldx,oldy,downChip;
     Catalog data;
     readonly System.Collections.Generic.Dictionary<int,DesktopRoutes> desktops=new System.Collections.Generic.Dictionary<int,DesktopRoutes>();
     readonly ConversationPool localPool=new ConversationPool();
@@ -214,12 +214,22 @@ internal partial class Companion {
         if((open||!ui.Follow)&&!win.IsVisible&&CanShow()){win.Show();Position();}
     }
     int mousePending;
-    void InlineMouse(int msg){
+    int ChipAt(D.Point pt){
+        R r;
+        return GetWindowRect(StripHandle,out r)?HoverState.ChipAt(pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),ui.Pitch*dpi):0;
+    }
+    void FinishClick(D.Point pt){
+        int start=downChip;downChip=0;
+        if(HoverState.Clicked(start,ChipAt(pt),down,pt,dpi))ui.Details(ui.ClickPage(start));
+    }
+    void InlineMouse(int msg,D.Point pt){
         if(msg==0x200&&Interlocked.Exchange(ref mousePending,1)!=0)return;
         win.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(delegate{
             if(msg==0x200)Interlocked.Exchange(ref mousePending,0);
             if(shutdown||!ui.Follow||open||menuUp||!StripVisible)return;
             if(msg==0x205){menu.Show(Forms.Cursor.Position);return;}
+            if(msg==0x201){down=pt;downChip=ChipAt(pt);return;}
+            if(msg==0x202){FinishClick(pt);return;}
             if(!pointer.IsEnabled){pointer.Start();Inspect();}
         }));
     }
@@ -402,12 +412,12 @@ internal partial class Companion {
         if(cur.Left!=left||cur.Top!=top||cur.Width!=width||cur.Height!=height)
             SetWindowPos(hwnd,IntPtr.Zero,left,top,width,height,0x14);
     }
-    void SetOpen(bool yes,bool focus){
+    void SetOpen(bool yes,bool focus,int page=0){
         ClearHover();
         if(open&&!yes&&ui.Follow&&aligned) nextAlign=DateTime.UtcNow.AddMilliseconds(330);
-        open=yes;pressed=dragging=false;ui.Mini.ReleaseMouseCapture();
+        open=yes;pressed=dragging=false;downChip=0;ui.Mini.ReleaseMouseCapture();
         win.Content=open?ui.Full:ui.Follow?null:ui.Mini;
-        if(open)ui.Go(0);
+        if(open)ui.Go(page);else ui.Render(ui.V,false);
         win.Title=open?AppName:AppName+" · 状态条";
         PlaceStrip();
         if(focus){wasActive=false;win.Activate();}
@@ -416,8 +426,8 @@ internal partial class Companion {
         standalone=!HostVisible()||Pid(GetForegroundWindow())!=hostPid;
         open=true;nextPoll=DateTime.MinValue;SetOpen(true,true);
     }
-    void ResetLocation(){ui.Follow=false;dx=dy=0;Save();ui.Render(ui.V);Position();}
-    void InlineMode(){ui.Follow=true;ui.Bottom=false;dx=dy=0;filter.Clear();nextAlign=DateTime.MinValue;Save();ui.Render(ui.V);Position();}
+    void ResetLocation(){ui.Follow=false;dx=dy=0;Save();ui.Render(ui.V,open);Position();}
+    void InlineMode(){ui.Follow=true;ui.Bottom=false;dx=dy=0;filter.Clear();nextAlign=DateTime.MinValue;Save();ui.Render(ui.V,open);Position();}
     void Tick(){
         if(shutdown)return;
         if(wake.WaitOne(0)){OpenDashboard();return;}
@@ -439,7 +449,7 @@ internal partial class Companion {
             ClearHover();probe.Reset();filter.Clear();lastAutomation=null;nextAlign=DateTime.MinValue;
             if(host==IntPtr.Zero){ResetAnchor();if(inline!=null)inline.Clear();}
             nextPoll=DateTime.MinValue;dirty=true;
-            ui.Render(new View{Desktop=hostPid!=0});
+            ui.Render(new View{Desktop=hostPid!=0},open);
         }
         int active=Pid(fg);bool mine=active==pid,atHost=host!=IntPtr.Zero&&active==hostPid&&HostVisible();
         if(atHost)standalone=false;
@@ -492,7 +502,7 @@ internal partial class Companion {
                 if(!force&&!all&&!moved&&DateTime.UtcNow<nextData)return null;
                 nextData=DateTime.UtcNow.AddMilliseconds(1500);
                 if(all)data=new Catalog(data.Home);
-                bool changed=data.Refresh();
+                bool changed=data.Refresh(route);
                 // The first catalog scan can outlast a navigation.
                 route=routes.Read(process,window.ToInt64());
                 settings=routes.InSettings(window.ToInt64());
@@ -521,10 +531,10 @@ internal partial class Companion {
                         v.Before=pickerHistory.Before(window.ToInt64()+"|"+route,v.Current.Route.Started,v.Current.Turns==1);
                 }
                 v.Guard=guard.Choice;
-                minute=now;ui.Render(v);Position();CheckNotice(v);
+                minute=now;ui.Render(v,open);Position();CheckNotice(v);
             }
         }catch{
-            if(!shutdown){dirty=true;if(ui.V==null)ui.Render(new View{Errors=1});}
+            if(!shutdown){dirty=true;if(ui.V==null)ui.Render(new View{Errors=1},open);}
         }finally{
             reading=false;
             if(dirty)nextPoll=DateTime.MinValue;
@@ -539,7 +549,7 @@ internal partial class Companion {
     void BuildMenu(){
         menu=new Forms.ContextMenuStrip();menu.Font=new D.Font("Microsoft YaHei UI",9);
         menu.Items.Add("展开 Codex Pulse",null,(s,e)=>OpenDashboard());
-        menu.Items.Add("模型路由与子代理",null,(s,e)=>{SetOpen(true,true);ui.Go(7);});
+        menu.Items.Add("模型路由与子代理",null,(s,e)=>SetOpen(true,true,7));
         menu.Items.Add("收起为状态条",null,(s,e)=>SetOpen(false,false));
         menu.Items.Add("跟随当前对话",null,(s,e)=>ui.Select(""));
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -566,7 +576,7 @@ internal partial class Companion {
         win.Closing+=(s,e)=>{if(!shutdown){e.Cancel=true;ui.Collapse();}};
         ui.Mini.MouseRightButtonUp+=(s,e)=>{e.Handled=true;menu.Show(Forms.Cursor.Position);};
         ui.Mini.MouseLeftButtonDown+=(s,e)=>{
-            GetCursorPos(out down);oldx=dx;oldy=dy;pressed=true;dragging=false;ui.Mini.CaptureMouse();e.Handled=true;
+            GetCursorPos(out down);downChip=ChipAt(down);oldx=dx;oldy=dy;pressed=true;dragging=false;ui.Mini.CaptureMouse();e.Handled=true;
         };
         ui.Mini.MouseMove+=(s,e)=>{
             if(!pressed||e.LeftButton!=MouseButtonState.Pressed||ui.Inline)return;
@@ -577,7 +587,8 @@ internal partial class Companion {
         };
         ui.Mini.MouseLeftButtonUp+=(s,e)=>{
             if(!pressed)return;pressed=false;ui.Mini.ReleaseMouseCapture();e.Handled=true;
-            if(dragging){dragging=false;Save();}else pointer.Start();
+            if(dragging){dragging=false;downChip=0;Save();}
+            else{D.Point pt;if(GetCursorPos(out pt))FinishClick(pt);}
         };
         ui.Mini.LostMouseCapture+=(s,e)=>{pressed=false;};
         ui.Mini.KeyDown+=(s,e)=>{if(e.Key==Key.Enter||e.Key==Key.Space)SetOpen(true,true);};
@@ -586,7 +597,7 @@ internal partial class Companion {
         wake=signal;
         string home=Environment.GetEnvironmentVariable("CODEX_HOME");
         if(string.IsNullOrEmpty(home)||!Directory.Exists(home))home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
-        data=new Catalog(home);contextOption=new ContextOption(home);ui=new Dashboard();LoadSettings();LoadGuard();ui.Render(null);
+        data=new Catalog(home);contextOption=new ContextOption(home);ui=new Dashboard();LoadSettings();LoadGuard();ui.Render(null,false);
         win=new Window{Title=AppName,WindowStyle=WindowStyle.None,ShowInTaskbar=false,AllowsTransparency=true,Background=Brushes.Transparent,
             ResizeMode=ResizeMode.NoResize,ShowActivated=false,Topmost=!ui.Follow,Width=356,Height=500,SizeToContent=SizeToContent.Manual,WindowStartupLocation=WindowStartupLocation.Manual};
         hwnd=new WindowInteropHelper(win).EnsureHandle();

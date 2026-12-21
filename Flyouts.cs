@@ -11,6 +11,9 @@ internal partial class Dashboard {
     public Action<int> Details=delegate{};
     readonly Border[] chips=new Border[4];
     int highlighted;
+    int drawnPitch;
+    double drawnQuota,drawnContext;
+    bool drawnAlert,drawnPreference;
     public int StripLevel {get{return 4;}}
     public int Pitch {get{return !Inline?28:Math.Min(26,Math.Max(8,(gap-2)/4));}}
     static string PlanName(string p){return p=="prolite"?"Pro Lite":string.IsNullOrEmpty(p)?"Codex":char.ToUpperInvariant(p[0])+p.Substring(1);}
@@ -35,11 +38,17 @@ internal partial class Dashboard {
     void MakeStrip(){
         Log l=V==null?null:V.Current;WindowLimit q=MainLimit();
         double quota=q!=null&&Fresh(q)?q.Remaining:-1,ctx=l!=null&&l.Window>0&&l.Context>0?100.0*l.Context/l.Window:-1;
+        bool alert=V!=null&&V.Alert,preference=!alert&&V!=null&&V.PreferenceDiffers;
+        // The warning replaces the context ring. Keep its bitmap until a
+        // visible property changes, even if the underlying counters advance.
+        if(alert)ctx=-1;
+        if(Mini.Child!=null&&Pitch==drawnPitch&&quota==drawnQuota&&ctx==drawnContext&&
+            alert==drawnAlert&&preference==drawnPreference)return;
         var row=Row();row.HorizontalAlignment=HorizontalAlignment.Center;
         var items=new[]{Icon("pulse",16,"#D2D2D5"),Icon("token",14,"#D2D2D5"),Ring(quota,quota>=0&&quota<15?Amber:"#337DF6","#56575C"),Ring(ctx,ctx>85?Amber:"#A2A3AA","#57585D")};
         string[] names={"生成速度","用量与缓存","剩余额度","上下文窗口"};
-        if(V!=null&&V.Alert){items[3]=Icon("warning",17,Red);names[3]="模型、运行模式或思考强度存在差异";}
-        else if(V!=null&&V.PreferenceDiffers){
+        if(alert){items[3]=Icon("warning",17,Red);names[3]="模型、运行模式或思考强度存在差异";}
+        else if(preference){
             var icon=new Grid{Width=16,Height=16};
             icon.Children.Add(items[3]);
             icon.Children.Add(new Ellipse{Width=5,Height=5,Fill=C(Amber),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top});
@@ -51,6 +60,7 @@ internal partial class Dashboard {
             var b=Box(icon,"#01000000",6);b.Height=26;b.Width=Pitch;
             AutomationProperties.SetName(b,names[i]);chips[i]=b;row.Children.Add(b);
         }
+        drawnPitch=Pitch;drawnQuota=quota;drawnContext=ctx;drawnAlert=alert;drawnPreference=preference;
         Mini.Child=row;Highlight(highlighted);
     }
     public void Highlight(int id){
@@ -180,12 +190,17 @@ internal partial class Dashboard {
             Margin(Mix(new long[]{l.Tools,l.Thinking,l.Replies,l.Users},new[]{Ink,"#707783","#A8B0BC","#E3E5EA"},6),0,12,0,8),
             LeftRight("工具与命令",N(l.Tools),Ink),LeftRight("推理步骤",N(l.Thinking),"#707783"),LeftRight("模型回复",N(l.Replies),"#A8B0BC"),LeftRight("用户输入",N(l.Users),"#E3E5EA"));
     }
+    static int DetailPage(int id){return id==1?5:id==2?2:id==3?6:3;}
+    internal int ClickPage(int id){
+        if(id==4&&V!=null&&(V.Alert||V.PreferenceDiffers))return 7;
+        return V==null||V.Current==null?1:DetailPage(id);
+    }
     public Border Flyout(int id){
         Log l=V==null?null:V.Current;
         FrameworkElement body;
         if(l==null)body=Col(Txt("Codex Pulse",15,Text,true),Margin(Note(V!=null&&V.Desktop?"正在匹配当前对话的本机记录。":"正在等待本机会话数据。"),0,12));
         else if(id==1)body=SpeedPeek(l);else if(id==2)body=UsagePeek(l);else if(id==3)body=LimitPeek();else body=ContextPeek(l);
-        int page=new[]{0,5,2,6,3}[id];
+        int page=DetailPage(id);
         string title=new[]{"","请求记录","用量明细","额度记录","上下文明细"}[id];
         string meta=id==3&&V!=null&&V.Quota!=null?"上报于 "+Local(V.Quota.At,"HH:mm"):(V==null?"正在读取":V.Scope);
         if(id==1&&l!=null)meta=Model(l.Model);
