@@ -13,7 +13,7 @@ internal partial class Companion {
     readonly HashSet<string> announced=new HashSet<string>();
     Window notice;
     long hideNoticeAt;
-    string lastPickerAlert="";
+    string lastPreference="",visibleNotice="";
     string GuardFile{get{return Path.Combine(prefDir,"route-guard.txt");}}
     void LoadGuard(){
         try{guard.Load(GuardFile);}
@@ -23,7 +23,7 @@ internal partial class Companion {
         try{
             guard.Save(GuardFile,choice,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             if(ui.V!=null){
-                ui.V.Guard=guard.Choice;ui.V.GuardSince=guard.Since;
+                ui.V.Guard=guard.Choice;
                 ui.Render(ui.V);
             }
             dirty=true;nextPoll=DateTime.MinValue;
@@ -34,16 +34,21 @@ internal partial class Companion {
     // Only announce a fresh discrepancy in the visible conversation.
     // Replaying history, opening the panel or taking focus never sends input.
     void CheckNotice(View v){
-        if(!v.PickerAlert)lastPickerAlert="";
-        if(!v.Alert||open||inSettings||v.Manual||standalone||!HostVisible()||GetForegroundWindow()!=host){
+        bool alert=v.Alert;
+        // A temporary loss of the model button must not re-arm the same reminder.
+        if(!v.Guard.Known||v.Picker.Same(v.Guard)||v.Guard.Selection==""&&v.Guard.Model==v.Picker.Model)lastPreference="";
+        if((!alert&&!v.PreferenceDiffers)||open||inSettings||v.Manual||standalone||!HostVisible()||GetForegroundWindow()!=host){
             if(notice!=null&&notice.IsVisible)notice.Hide();
             return;
         }
+        // Don't leave a stale toast on screen when the active issue changes.
+        string text=Dashboard.NoticeText(v);
+        if(notice!=null&&notice.IsVisible&&visibleNotice!=text)notice.Hide();
         string key=host.ToInt64()+"|"+appliedRoute+"|";
-        if(v.PickerAlert){
-            key+=v.Picker.Model+"|"+v.Picker.Selection;
-            if(key==lastPickerAlert)return;
-            lastPickerAlert=key;
+        if(!alert){
+            key+=v.Guard.Model+"|"+v.Guard.Selection+"|"+v.Picker.Model+"|"+v.Picker.Selection;
+            if(key==lastPreference)return;
+            lastPreference=key;
         }else{
             if(v.Current==null||v.Current.Id!=appliedRoute)return;
             var issue=v.Agents.FirstOrDefault(x=>x.Check.Alert&&(x.Current||x.Running));
@@ -53,6 +58,7 @@ internal partial class Companion {
             if(announced.Count>=256)announced.Clear();
             if(!announced.Add(key))return;
         }
+        visibleNotice=text;
         ShowNotice(v);
     }
     void ShowNotice(View v){
@@ -76,6 +82,9 @@ internal partial class Companion {
         int w=(int)Math.Ceiling(328*dpi),h=(int)Math.Ceiling((card.DesiredSize.Height+2)*dpi);
         int x=Math.Max(area.Left,Math.Min(area.Right,r.Right)-w-(int)(18*dpi));
         int y=Math.Max(area.Top,Math.Min(area.Bottom-h,r.Top+(int)(58*dpi)));
+        var bounds=new System.Drawing.Rectangle(x,y,w,h);
+        foreach(var bar in StatusBars())bounds=ClearStatusBar(bounds,bar,area,dpi,false);
+        x=bounds.X;y=bounds.Y;
         var hwndNotice=new WindowInteropHelper(notice).Handle;
         SetWindowPos(hwndNotice,new IntPtr(-1),x,y,w,h,0x10);
         if(!notice.IsVisible)notice.Show();

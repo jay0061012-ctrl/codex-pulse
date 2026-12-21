@@ -80,6 +80,14 @@ class Preview {
     }
     static void RoutePreview(){
         ModePreview();
+        var example=RoutingChecks.PreferenceExample();
+        var panel=new Dashboard();panel.Render(example);panel.Go(7);
+        Png(panel.Full,356,790,"guard-vs-route",2);
+        Png(Dashboard.NoticeCard(example),328,double.PositiveInfinity,"guard-notice",2);
+        Png(panel.SelectorPreview(),double.PositiveInfinity,46,"guard-strip",3);
+        ModelChoice updated=ModelChoice.Empty;panel.SetGuard=choice=>updated=choice;
+        Press(panel,"按当前选择固定");
+        Checks.Check(updated.Same(example.Picker)&&!example.Alert,"explicit update uses picker");
         var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-preview-"+Guid.NewGuid().ToString("N")));
         try{
             var view=RoutingChecks.Fixture(dir.FullName,128);
@@ -98,8 +106,9 @@ class Preview {
             Png(ui.SelectorPreview(),double.PositiveInfinity,46,"route-strip",3);
             ModelChoice guard=ModelChoice.Empty;ui.SetGuard=choice=>guard=choice;
             Press(ui,"固定当前配置");Checks.Check(guard.Same(model),"set guard");
-            view.Guard=guard;view.GuardSince=view.Current.Started+1;
+            view.Guard=guard;
             view.Picker=new ModelChoice("gpt-6.2-sol","low");ui.Render(view);
+            Checks.Check(view.PreferenceDiffers&&view.Alert&&Dashboard.NoticeText(view).StartsWith("子代理 "),"real agent issue wins over preference");
             Png(ui.Full,356,812,"route-guard",2);
             Press(ui,"取消固定");Checks.Check(!guard.Known,"unset guard");
             Press(ui,"下一页子代理");Press(ui,"上一页子代理");

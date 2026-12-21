@@ -39,6 +39,12 @@ internal partial class Dashboard {
         var items=new[]{Icon("pulse",16,"#D2D2D5"),Icon("token",14,"#D2D2D5"),Ring(quota,quota>=0&&quota<15?Amber:"#337DF6","#56575C"),Ring(ctx,ctx>85?Amber:"#A2A3AA","#57585D")};
         string[] names={"生成速度","用量与缓存","剩余额度","上下文窗口"};
         if(V!=null&&V.Alert){items[3]=Icon("warning",17,Red);names[3]="模型、运行模式或思考强度存在差异";}
+        else if(V!=null&&V.PreferenceDiffers){
+            var icon=new Grid{Width=16,Height=16};
+            icon.Children.Add(items[3]);
+            icon.Children.Add(new Ellipse{Width=5,Height=5,Fill=C(Amber),HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top});
+            items[3]=icon;names[3]="上下文窗口 · 发送前提醒，当前选择与固定值不同";
+        }
         for(int i=0;i<4;i++){
             UIElement icon=items[i];
             if(Pitch<16)icon=new Viewbox{Width=Pitch-1,Height=Pitch-1,Stretch=Stretch.Uniform,Child=icon};

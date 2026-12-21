@@ -72,7 +72,7 @@ internal static class RoutingChecks {
             var other=new ModelChoice(A,effort);
             var diff=new RouteCheck(new TurnRoute{Context=other},dispatch);
             Test(diff.ModeDifference.Known&&!diff.EffortDifference.Known&&diff.Status=="模式不符","real child mode change "+effort);
-            Test(new RouteCheck(root.Route,other).ModeDifference.Known,"real pin mode change "+effort);
+            Test(new RouteCheck(root.Route,other).ModeDifference.Known,"pre-send mode change "+effort);
         }
         Test(!new ModelChoice(A,"disabled").Same(local)&&!new ModelChoice(A,"").Same(local),"no blanket normalization of local or missing values");
         root.Line(Event("task_started","\"turn_id\":\"two\""));
@@ -130,14 +130,54 @@ internal static class RoutingChecks {
         history.Navigate(false);Test(!history.Before("another",3000,true).Known,"no draft leakage");
         var guard=new RouteGuard();string path=Path.Combine(home,"route-guard.txt");
         guard.Save(path,b,1350);guard=new RouteGuard();guard.Load(path);
-        var v=new View{Current=new Log{Route=new TurnRoute{Started=1300,Context=a,Reply=a}},Guard=guard.Choice,GuardSince=guard.Since,Picker=a};
-        Test(v.PickerAlert&&v.Alert&&v.MainRoute.Verified,"preflight vs previous round");
+        var v=new View{Current=new Log{Route=new TurnRoute{Started=1300,Context=a,Reply=a}},Guard=guard.Choice,Picker=a};
+        Test(v.PreferenceDiffers&&!v.Alert&&v.MainRoute.Verified,"preflight vs previous round");
         v.Current.Route.Started=1400;v.Picker=b;
-        Test(!v.PickerAlert&&v.Alert&&v.MainRoute.Alert,"pin on new round");
-        v.Guard=ModelChoice.Empty;v.Before=b;
-        Test(v.MainRoute.Alert,"pre-send sample mismatch");
+        Test(!v.PreferenceDiffers&&!v.Alert&&v.MainRoute.Verified,"no snapshot after restart, live picker is for the next turn");
+        v.Guard=a;v.Before=b;
+        Test(v.Alert&&v.MainRoute.ModelDifference.Same(a)&&v.MainRoute.Target.Same(b),"actual mismatch even if guard matches execution");
+        v.Guard=ModelChoice.Empty;
+        Test(v.MainRoute.Alert,"pre-send sample mismatch without a preference");
         guard.Save(path,ModelChoice.Empty,1500);Test(!File.Exists(path)&&!guard.Choice.Known,"disable guard");
         Console.WriteLine("PASS | picker, pre-send snapshots, persistent guard and scope");
+    }
+    internal static View PreferenceExample(){
+        var max=new ModelChoice(A,"max");
+        var turn=new TurnRoute{Started=100,Context=max,Applied=max};
+        for(int i=0;i<5;i++)turn.Response(A,101+i);
+        var v=new View{Current=new Log{Model=A,Route=turn,Running=true},Before=max,Picker=max,Guard=new ModelChoice(A,"persistent")};
+        foreach(string name in new[]{"build","review","test"}){
+            var expected=ModelChoice.FromRequest(A,"max");
+            var child=new TurnRoute{Context=max,Applied=max};
+            if(name!="test")child.Response(A,102);
+            v.Agents.Add(new AgentRoute{Id=name,Path="/root/"+name,Current=true,Running=true,State="运行中",
+                Dispatch=expected,Check=new RouteCheck(child,expected)});
+        }
+        return v;
+    }
+    static void PreferenceScope(){
+        var v=PreferenceExample();
+        var max=v.Before;
+        Test(v.PreferenceDiffers&&!v.Alert&&v.MainRoute.Verified&&v.MainRoute.Turn.Responses==5&&
+            v.Agents.Count==3&&v.Agents.Count(x=>x.Check.Verified)==2&&v.Agents.Last().Check.Status=="待核对响应",
+            "persistent preference is advisory during a consistent Max turn with a pending child");
+        v.Picker=v.Guard;
+        Test(!v.PreferenceDiffers&&v.MainRoute.Target.Same(max)&&!v.Alert,"next selection never rewrites existing evidence");
+        v.Picker=v.Before=ModelChoice.Empty;
+        Test(!v.PreferenceDiffers&&!v.Alert&&v.MainRoute.Verified,"no stale preference after restart");
+        v.Current.Route.Applied=v.Guard;
+        Test(v.Alert&&v.MainRoute.ModeDifference.Same(max),"without a snapshot, compare the turn's own settings");
+        v.Current.Route.Applied=max;
+        v.Before=v.Guard;
+        Test(v.Alert&&v.MainRoute.Status=="模式不符","observed Persistent to standard remains visible");
+        v.Before=v.Picker=max;
+        v.Current.Route.Response(B,110);v.Current.Route.Response(A,111);
+        Test(v.PreferenceDiffers&&v.Alert&&v.MainRoute.ModelDifference.Model==B&&!v.MainRoute.ModeDifference.Known,"temporary model change with unrelated preference");
+        v.Current=new Log{Route=new TurnRoute()};
+        v.Before=ModelChoice.Empty;
+        v.Current.Route.Response(A,123);
+        Test(!v.Alert&&!v.MainRoute.Verified&&v.MainRoute.Status=="缺少预期型号","guard alone cannot certify a response");
+        Console.WriteLine("PASS | global preference isolated from snapshots, missing evidence, model changes and child checks");
     }
     internal static View Fixture(string home,int count){
         string id=RouteFixtures.Build(home,count);
@@ -145,7 +185,7 @@ internal static class RoutingChecks {
         return db.Read("",DateTime.Now,id);
     }
     internal static void Run(){
-        Turns();Persistent();
+        Turns();Persistent();PreferenceScope();
         var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-routing-"+Guid.NewGuid().ToString("N")));
         try{
             Modes(dir.FullName);Picker(dir.FullName);

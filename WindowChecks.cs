@@ -53,9 +53,44 @@ internal partial class Companion {
         Require(text.Contains("运行模式 Ultra")&&text.Contains("固定思考强度 未知"),"Ultra unknown independently");
         turn.Update=ModelChoice.FromRequest("","xhigh");text=peek();
         Require(text.Contains("运行模式 Ultra")&&text.Contains("固定思考强度 XHigh")&&!v.Alert,"Ultra observed strength");
-        v.Guard=choice;
+        v.Guard=choice;v.Picker=v.Before=turn.Context;
+        ui.Render(v);
+        ui.Full.Measure(new Size(356,812));ui.Full.Arrange(new Rect(0,0,356,812));ui.Full.UpdateLayout();
+        labels=ReadLabels(ui.Full);
+        Require(v.PreferenceDiffers&&!v.Alert&&labels.Contains("全局固定值")&&labels.Contains("模型一致")&&
+            !labels.Contains("模式不符")&&!labels.Contains("→"),"preference must not create a route change");
+        Require(peek().Contains("固定值不同")&&Dashboard.NoticeText(v).Contains("全局固定值"),"preflight visible separately");
+        v.Before=choice;
         Require(Dashboard.NoticeText(v).Contains("模式不符")&&!Dashboard.NoticeText(v).Contains("强度不符"),"mode warning");
+        Require(peek().Contains("模式不符")&&Dashboard.NoticeText(v).Contains("Persistent  →  Ultra"),"real route warning wins");
         Console.WriteLine("PASS | mode and strength labels in picker, main, child, hover and alerts");
+    }
+    static void VerifyStatusBars(){
+        var screen=new D.Rectangle(0,0,3840,2070);
+        var panel=new D.Rectangle(2925,40,890,1975);
+        var bar=new D.Rectangle(3110,160,362,64);
+        var fit=ClearStatusBar(panel,bar,screen,2.5,true);
+        Require(fit.Top>=bar.Bottom+15&&fit.Bottom==panel.Bottom&&fit.Left==panel.Left&&fit.Width==panel.Width,"top bar and anchored dashboard");
+        Require(ClearStatusBar(fit,bar,screen,2.5,true)==fit,"no repeated shift");
+        var toast=new D.Rectangle(2975,145,820,228);
+        fit=ClearStatusBar(toast,bar,screen,2.5,false);
+        Require(fit.Size==toast.Size&&!fit.IntersectsWith(bar)&&screen.Contains(fit),"notice preserves height");
+        bar.Y=1900;
+        fit=ClearStatusBar(panel,bar,screen,2.5,true);
+        Require(fit.Top==panel.Top&&fit.Bottom<=bar.Top-15,"bottom bar");
+        screen.X=-3840;panel.X-=3840;bar.X-=3840;bar.Y=960;
+        fit=ClearStatusBar(panel,bar,screen,2.5,true);
+        Require(fit.Right<=bar.Left-15&&fit.Size==panel.Size&&screen.Contains(fit),"side fit on negative monitor");
+        int count=0;
+        foreach(var live in StatusBars()){
+            count++;
+            var area=System.Windows.Forms.Screen.FromRectangle(live).WorkingArea;
+            var test=new D.Rectangle(area.Right-25,area.Top+25,890,Math.Min(1975,area.Height-50));
+            test.X-=test.Width;
+            var adjusted=ClearStatusBar(test,live,area,2.5,true);
+            Console.WriteLine("Status bar | visible {0}, overlap before {1}, after {2}, height {3}",live.Size,test.IntersectsWith(live),adjusted.IntersectsWith(live),adjusted.Height);
+        }
+        Console.WriteLine("PASS | status bar avoidance, anchored panel, negative monitor, notice / live bars {0}",count);
     }
     static void VerifyWeeklyQuota(){
         var panel=new Dashboard();
@@ -217,7 +252,8 @@ internal partial class Companion {
         ShowNotice(v);notice.UpdateLayout();
         long style=StyleOf(new System.Windows.Interop.WindowInteropHelper(notice).Handle,-20).ToInt64();
         Require(notice.IsVisible&&(style&0x080000A0L)==0x080000A0L&&!notice.IsHitTestVisible,"alert activation or mouse capture");
-        Require(ReadLabels(notice).Contains("GPT-6.2 Sol")&&ReadLabels(notice).Contains("Max"),"alert labels");
+        Require(ReadLabels(notice).Contains("GPT-6.2 Sol")&&ReadLabels(notice).Contains("Max")&&
+            ReadLabels(notice).Contains("发送前提醒")&&!ReadLabels(notice).Contains("路由检测"),"advisory labels");
         Require(foreground==GetForegroundWindow(),"notice stole focus");
         notice.Close();notice=null;
         Console.WriteLine("PASS | non-activating click-through route warning and expected/current labels");
@@ -245,6 +281,7 @@ internal partial class Companion {
     public void VerifyWindows(){
         VerifyLocalPicker();
         VerifyPersistent();
+        VerifyStatusBars();
         VerifyWeeklyQuota();
         VerifyTrend();
         var c=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));

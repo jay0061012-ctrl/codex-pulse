@@ -121,12 +121,12 @@ internal sealed class RouteCheck {
         if(Turn.Reply.Model!="")return "缺少预期型号";
         return "待核对响应";
     }}
-    // The child's dispatch, or an explicit main-model preference, has
-    // priority over the settings written by the executing thread.
-    internal RouteCheck(TurnRoute turn,ModelChoice expected,ModelChoice before=null){
-        Turn=turn;before=before??ModelChoice.Empty;
-        Target=expected.WithFallback(before).WithFallback(turn.Applied).WithFallback(turn.Context).WithFallback(turn.From);
-        Check(before);Check(turn.Applied);Check(turn.Context);Check(turn.Update);Check(turn.Prior);
+    // Only a snapshot for this turn or this child's dispatch is evidence
+    // of the requested configuration. A global preference is advisory.
+    internal RouteCheck(TurnRoute turn,ModelChoice expected){
+        Turn=turn;
+        Target=expected.WithFallback(turn.Applied).WithFallback(turn.Context).WithFallback(turn.From);
+        Check(turn.Applied);Check(turn.Context);Check(turn.Update);Check(turn.Prior);
         Check(turn.FirstReply);Check(turn.OtherReply);Check(turn.Reply);Check(turn.To);
         if(!ModelDifference.Known&&turn.OtherReply.Known)ModelDifference=turn.OtherReply;
     }
@@ -196,14 +196,11 @@ internal partial class Log {
 internal partial class View {
     internal List<AgentRoute> Agents=new List<AgentRoute>();
     internal ModelChoice Picker=ModelChoice.Empty,Before=ModelChoice.Empty,Guard=ModelChoice.Empty;
-    internal long GuardSince;
-    internal bool PickerAlert {get{return Guard.Differs(Picker);}}
+    internal bool PreferenceDiffers {get{return Guard.Differs(Picker);}}
     internal RouteCheck MainRoute {get{
-        if(Current==null)return null;
-        var t=Current.Route;
-        return new RouteCheck(t,t.Started>=GuardSince?Guard:ModelChoice.Empty,Before);
+        return Current==null?null:new RouteCheck(Current.Route,Before);
     }}
-    internal bool Alert {get{return PickerAlert||(Current!=null&&MainRoute.Alert)||Agents.Any(x=>x.Check.Alert&&(x.Current||x.Running));}}
+    internal bool Alert {get{return (Current!=null&&MainRoute.Alert)||Agents.Any(x=>x.Check.Alert&&(x.Current||x.Running));}}
     internal void CollectAgents(Log root,IEnumerable<Log> records,long now){
         var children=records.Where(x=>x.Child&&x.Account==root.Account&&x.Id!="")
             .GroupBy(x=>x.Id).ToDictionary(g=>g.Key,g=>g.OrderByDescending(x=>x.At).First());

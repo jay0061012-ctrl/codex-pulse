@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.9.2.0")]
+[assembly: AssemblyVersion("2.9.3.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -33,6 +33,7 @@ internal partial class Companion {
     [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(D.Point point);
     [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr h,uint flags);
     [DllImport("user32.dll")]static extern IntPtr GetTopWindow(IntPtr parent);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr h,System.Text.StringBuilder name,int capacity);
     [DllImport("user32.dll")]static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
@@ -266,6 +267,41 @@ internal partial class Companion {
         return false;
     }
     [DllImport("dwmapi.dll")]static extern int DwmGetWindowAttribute(IntPtr h,int a,out int value,int size);
+    // The floating Sogou status bar can belong to the foreground application.
+    // Match only its window class, never a candidate list or a process name.
+    static System.Collections.Generic.IEnumerable<D.Rectangle> StatusBars(){
+        IntPtr h=IntPtr.Zero;
+        for(int i=0;i<128;i++){
+            h=FindWindowEx(IntPtr.Zero,h,"SoPY_Status",null);
+            if(h==IntPtr.Zero)yield break;
+            R r;int cloaked;
+            if(!IsWindowVisible(h)||IsIconic(h)||!GetWindowRect(h,out r)||r.Width<=0||r.Height<=0)continue;
+            if(DwmGetWindowAttribute(h,14,out cloaked,4)==0&&cloaked!=0)continue;
+            yield return D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
+        }
+    }
+    static D.Rectangle ClearStatusBar(D.Rectangle panel,D.Rectangle bar,D.Rectangle screen,double scale,bool scrollable){
+        if(!panel.IntersectsWith(bar))return panel;
+        int gap=(int)Math.Ceiling(6*scale);
+        int below=bar.Bottom+gap,above=bar.Top-gap;
+        bool down=below-panel.Top<=panel.Bottom-above;
+        bool fitsBelow=below+panel.Height<=screen.Bottom-2,fitsAbove=above-panel.Height>=screen.Top+2;
+        if(fitsBelow||fitsAbove){
+            panel.Y=fitsBelow&&(down||!fitsAbove)?below:above-panel.Height;
+            return panel;
+        }
+        // Keep the dashboard's outer edge anchored when only a short
+        // section is obscured. Its content already scrolls.
+        int remain=down?panel.Bottom-below:above-panel.Top;
+        if(scrollable&&remain>=Math.Max(450*scale,panel.Height*.75))
+            return new D.Rectangle(panel.X,down?below:panel.Top,panel.Width,remain);
+        int left=bar.Left-gap-panel.Width,right=bar.Right+gap;
+        if(left>=screen.Left+2&&(right+panel.Width>screen.Right-2||panel.X-left<=right-panel.X))panel.X=left;
+        else if(right+panel.Width<=screen.Right-2)panel.X=right;
+        else if(scrollable&&remain>=300*scale)
+            return new D.Rectangle(panel.X,down?below:panel.Top,panel.Width,remain);
+        return panel;
+    }
     void Position(){
         if(hwnd==IntPtr.Zero)return;
         R r=new R();bool anchored=HostVisible()&&!standalone;
@@ -357,6 +393,11 @@ internal partial class Companion {
             if(!ui.Follow){x+=dx*dpi;y+=dy*dpi;}
         }
         int left=(int)Clamp(x,screen.Left+2,screen.Right-width-2),top=(int)Clamp(y,screen.Top+2,screen.Bottom-height-2);
+        if(open){
+            var panel=new D.Rectangle(left,top,width,height);
+            foreach(var bar in StatusBars())panel=ClearStatusBar(panel,bar,screen,dpi,true);
+            left=panel.X;top=panel.Y;height=panel.Height;
+        }
         R cur;GetWindowRect(hwnd,out cur);
         if(cur.Left!=left||cur.Top!=top||cur.Width!=width||cur.Height!=height)
             SetWindowPos(hwnd,IntPtr.Zero,left,top,width,height,0x14);
@@ -479,7 +520,7 @@ internal partial class Companion {
                     if(v.Current!=null&&v.Current.Id==route)
                         v.Before=pickerHistory.Before(window.ToInt64()+"|"+route,v.Current.Route.Started,v.Current.Turns==1);
                 }
-                v.Guard=guard.Choice;v.GuardSince=guard.Since;
+                v.Guard=guard.Choice;
                 minute=now;ui.Render(v);Position();CheckNotice(v);
             }
         }catch{
