@@ -48,15 +48,25 @@ internal partial class Dashboard {
         Grid g=new Grid();foreach(var e in elems){Grid.SetColumn(e,g.ColumnDefinitions.Count);g.ColumnDefinitions.Add(new ColumnDefinition());g.Children.Add(e);}return g;
     }
     static T Tip<T>(T e,string s) where T:FrameworkElement {e.ToolTip=s;ToolTipService.SetInitialShowDelay(e,320);ToolTipService.SetShowDuration(e,20000);return e;}
-    static Border ActionBox(UIElement child,Action go,string tip,string bg="#00000000",double x=4,double y=4,string hover="#303136"){
-        var b=Box(child,bg,8,x,y);b.Cursor=Cursors.Hand;Tip(b,tip);AutomationProperties.SetName(b,tip);b.Focusable=true;
+    // Keep the original appearance, but use ButtonBase's press, capture,
+    // cancellation and keyboard handling. A stray mouse-up cannot invoke it.
+    static readonly Lazy<ControlTemplate> ButtonSkin=new Lazy<ControlTemplate>(()=>(ControlTemplate)XamlReader.Parse(@"
+<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
+<Border CornerRadius='8' Background='{TemplateBinding Background}' Padding='{TemplateBinding Padding}'>
+<ContentPresenter VerticalAlignment='Center' HorizontalAlignment='Stretch'/>
+</Border></ControlTemplate>"));
+    static Button ActionBox(UIElement child,Action go,string tip,string bg="#00000000",double x=4,double y=4,string hover="#303136"){
+        var b=new Button{Content=child,Template=ButtonSkin.Value,Background=C(bg),ClickMode=ClickMode.Release,
+            Padding=new Thickness(x,y,x,y),Cursor=Cursors.Hand,FocusVisualStyle=null};
+        Tip(b,tip);AutomationProperties.SetName(b,tip);
         b.MouseEnter+=(s,e)=>b.Background=C(hover);b.MouseLeave+=(s,e)=>b.Background=C(bg);
         b.GotKeyboardFocus+=(s,e)=>b.Background=C("#374863");b.LostKeyboardFocus+=(s,e)=>b.Background=C(bg);
-        b.MouseLeftButtonUp+=(s,e)=>{e.Handled=true;go();};
-        b.KeyDown+=(s,e)=>{if(e.Key==Key.Space||e.Key==Key.Enter){e.Handled=true;go();}};
+        b.Click+=(s,e)=>{e.Handled=true;go();};
         return b;
     }
     static Dictionary<string,string> paths=new Dictionary<string,string>{
+        {"route","M6,1 A3,3 0 1 0 6.01,1 M18,1 A3,3 0 1 0 18.01,1 M6,17 A3,3 0 1 0 6.01,17 M6,7 L6,17 M18,7 L18,9 Q18,12 15,12 L9,12 Q6,12 6,15"},
+        {"warning","M12,2 A10,10 0 1 0 12.01,2 M12,7 L12,13 M12,16 L12,16.4"},
         {"pulse","M1,12 L6,12 9,4 14,20 17,12 23,12"},
         {"trend","M2,17 L9,10 14,14 22,5 M15,5 L22,5 22,12"},
         {"up","M6,15 L12,9 18,15"},
@@ -139,7 +149,7 @@ internal partial class Dashboard {
         return Tip(canvas,"最近 "+a.Length+" 个可估算的请求 · "+Rate(min)+" – "+Rate(max)+" tok/s");
     }
 
-    static readonly ControlTemplate ScrollSkin=(ControlTemplate)XamlReader.Parse(@"
+    static readonly Lazy<ControlTemplate> ScrollSkin=new Lazy<ControlTemplate>(()=>(ControlTemplate)XamlReader.Parse(@"
 <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='{x:Type ScrollViewer}'>
 <Grid><ScrollContentPresenter x:Name='PART_ScrollContentPresenter' Margin='0,0,6,0' Content='{TemplateBinding Content}' CanContentScroll='False'/>
 <ScrollBar Name='PART_VerticalScrollBar' MinWidth='0' MaxWidth='4' HorizontalAlignment='Right' Orientation='Vertical' Width='4' Value='{TemplateBinding VerticalOffset}' Maximum='{TemplateBinding ScrollableHeight}' ViewportSize='{TemplateBinding ViewportHeight}' Visibility='{TemplateBinding ComputedVerticalScrollBarVisibility}'>
@@ -147,7 +157,7 @@ internal partial class Dashboard {
 <Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Opacity='0'/></Track.DecreaseRepeatButton>
 <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='{x:Type Thumb}'><Border Background='#434650' CornerRadius='3'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
 <Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Opacity='0'/></Track.IncreaseRepeatButton>
-</Track></ControlTemplate></ScrollBar.Template></ScrollBar></Grid></ControlTemplate>");
+</Track></ControlTemplate></ScrollBar.Template></ScrollBar></Grid></ControlTemplate>"));
 }
 }
 

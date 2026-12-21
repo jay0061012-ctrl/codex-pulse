@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.8.3.0")]
+[assembly: AssemblyVersion("2.9.9.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -33,6 +33,7 @@ internal partial class Companion {
     [DllImport("user32.dll")]static extern IntPtr WindowFromPoint(D.Point point);
     [DllImport("user32.dll")]static extern IntPtr GetAncestor(IntPtr h,uint flags);
     [DllImport("user32.dll")]static extern IntPtr GetTopWindow(IntPtr parent);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetClassName(IntPtr h,System.Text.StringBuilder name,int capacity);
     [DllImport("user32.dll")]static extern bool IsWindow(IntPtr h);
     [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
@@ -59,7 +60,7 @@ internal partial class Companion {
     string pendingAnchor,savedAnchor;
     long saveAfter,hostBirth;
     IntPtr cacheHost;
-    bool hadSelector,inSettings;
+    bool hadSelector,inSettings,inDraft;
     // Remember geometry only within one desktop process and HWND. A prompt
     // can temporarily replace the model selector during an upgrade.
     void RestoreAnchor(){
@@ -103,7 +104,7 @@ internal partial class Companion {
     DateTime exitAfter=DateTime.MaxValue;
     R lastFrame;
     bool standalone,open,dragging,pressed,menuUp,wasActive,shutdown,reading,dirty=true,reload;
-    D.Point down;int oldx,oldy;
+    D.Point down;int oldx,oldy,downChip;
     Catalog data;
     readonly System.Collections.Generic.Dictionary<int,DesktopRoutes> desktops=new System.Collections.Generic.Dictionary<int,DesktopRoutes>();
     readonly ConversationPool localPool=new ConversationPool();
@@ -126,6 +127,9 @@ internal partial class Companion {
             if(p.Length>=5)ui.Follow=p[4]=="1";
             if(ui.Follow){ui.Bottom=false;dx=dy=0;}
         }catch{}
+    }
+    void ReadStartupOptions(){
+        ui.AutoStart=false;
         try{
             using(var k=Registry.CurrentUser.OpenSubKey(RunKey))ui.AutoStart=k!=null&&Convert.ToString(k.GetValue("CodexPulse")).IndexOf(exe,StringComparison.OrdinalIgnoreCase)>=0;
         }catch{}
@@ -213,12 +217,34 @@ internal partial class Companion {
         if((open||!ui.Follow)&&!win.IsVisible&&CanShow()){win.Show();Position();}
     }
     int mousePending;
-    void InlineMouse(int msg){
+    int ChipAt(D.Point pt){
+        R r;
+        return GetWindowRect(StripHandle,out r)?HoverState.ChipAt(pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),ui.Pitch*dpi):0;
+    }
+    void FinishClick(D.Point pt){
+        int start=downChip;downChip=0;R r;
+        if(!StripVisible||!GetWindowRect(StripHandle,out r))return;
+        int end=HoverState.ChipAt(pt,D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),ui.Pitch*dpi);
+        if(!HoverState.Clicked(start,end,down,pt,dpi))return;
+        // A click only skips the initial hover delay, including on an alert.
+        pointer.Start();InspectAt(pt,r,start);
+    }
+    void InlineMouse(IntPtr sender,int msg,D.Point pt,int clickedChip){
         if(msg==0x200&&Interlocked.Exchange(ref mousePending,1)!=0)return;
         win.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(delegate{
             if(msg==0x200)Interlocked.Exchange(ref mousePending,0);
-            if(shutdown||!ui.Follow||open||menuUp||!StripVisible)return;
-            if(msg==0x205){menu.Show(Forms.Cursor.Position);return;}
+            if(shutdown||!ui.Follow||menuUp||sender!=StripHandle||!StripVisible||inSettings)return;
+            if(msg==0x202){
+                // Embedded icons remain visible beside an expanded dashboard.
+                // Keep a pinned dashboard, otherwise return to the basic card.
+                if(!HostVisible()||GetAncestor(sender,2)!=host)return;
+                if(open&&!ui.Pinned)SetOpen(false,false);
+                R r;if(!GetWindowRect(sender,out r))return;
+                pointer.Start();InspectAt(pt,r,clickedChip);
+                return;
+            }
+            if(open)return;
+            if(msg==0x205){ShowMenu();return;}
             if(!pointer.IsEnabled){pointer.Start();Inspect();}
         }));
     }
@@ -266,6 +292,41 @@ internal partial class Companion {
         return false;
     }
     [DllImport("dwmapi.dll")]static extern int DwmGetWindowAttribute(IntPtr h,int a,out int value,int size);
+    // The floating Sogou status bar can belong to the foreground application.
+    // Match only its window class, never a candidate list or a process name.
+    static System.Collections.Generic.IEnumerable<D.Rectangle> StatusBars(){
+        IntPtr h=IntPtr.Zero;
+        for(int i=0;i<128;i++){
+            h=FindWindowEx(IntPtr.Zero,h,"SoPY_Status",null);
+            if(h==IntPtr.Zero)yield break;
+            R r;int cloaked;
+            if(!IsWindowVisible(h)||IsIconic(h)||!GetWindowRect(h,out r)||r.Width<=0||r.Height<=0)continue;
+            if(DwmGetWindowAttribute(h,14,out cloaked,4)==0&&cloaked!=0)continue;
+            yield return D.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
+        }
+    }
+    static D.Rectangle ClearStatusBar(D.Rectangle panel,D.Rectangle bar,D.Rectangle screen,double scale,bool scrollable){
+        if(!panel.IntersectsWith(bar))return panel;
+        int gap=(int)Math.Ceiling(6*scale);
+        int below=bar.Bottom+gap,above=bar.Top-gap;
+        bool down=below-panel.Top<=panel.Bottom-above;
+        bool fitsBelow=below+panel.Height<=screen.Bottom-2,fitsAbove=above-panel.Height>=screen.Top+2;
+        if(fitsBelow||fitsAbove){
+            panel.Y=fitsBelow&&(down||!fitsAbove)?below:above-panel.Height;
+            return panel;
+        }
+        // Keep the dashboard's outer edge anchored when only a short
+        // section is obscured. Its content already scrolls.
+        int remain=down?panel.Bottom-below:above-panel.Top;
+        if(scrollable&&remain>=Math.Max(450*scale,panel.Height*.75))
+            return new D.Rectangle(panel.X,down?below:panel.Top,panel.Width,remain);
+        int left=bar.Left-gap-panel.Width,right=bar.Right+gap;
+        if(left>=screen.Left+2&&(right+panel.Width>screen.Right-2||panel.X-left<=right-panel.X))panel.X=left;
+        else if(right+panel.Width<=screen.Right-2)panel.X=right;
+        else if(scrollable&&remain>=300*scale)
+            return new D.Rectangle(panel.X,down?below:panel.Top,panel.Width,remain);
+        return panel;
+    }
     void Position(){
         if(hwnd==IntPtr.Zero)return;
         R r=new R();bool anchored=HostVisible()&&!standalone;
@@ -277,7 +338,7 @@ internal partial class Companion {
             if(!open&&win.Content!=ui.Mini)win.Content=ui.Mini;
         }
         if((open||!ui.Follow)&&!win.Topmost)win.Topmost=true;
-        if(tracker!=null&&(!ui.Follow||!anchored))tracker.Follow(IntPtr.Zero,0,1,false,false);
+        if(tracker!=null&&(!anchored||inSettings))tracker.Follow(IntPtr.Zero,0,1,false,false);
         D.Rectangle screen=(anchored?Forms.Screen.FromHandle(host):Forms.Screen.FromHandle(hwnd)).WorkingArea;
         if(anchored){
             if(DwmGetWindowAttribute(host,9,out r,16)!=0)GetWindowRect(host,out r);
@@ -285,6 +346,7 @@ internal partial class Companion {
         }
         if(!anchored||r.Width<150||r.Height<180){r.Left=screen.Left;r.Top=screen.Top;r.Right=screen.Right;r.Bottom=screen.Bottom;}
         dpi=Math.Max(1,GetDpiForWindow(anchored?host:hwnd)/96.0);
+        if(tracker!=null&&!ui.Follow&&anchored&&!inSettings)tracker.Follow(host,hostPid,dpi,false,GetForegroundWindow()==host);
         double gap=10*dpi;
         if(!open||ui.Follow){
             if(anchored&&ui.Follow&&!inSettings){
@@ -301,7 +363,7 @@ internal partial class Companion {
                 bool? usage=contextOption==null?null:contextOption.Read();
                 var direct=tracker==null?null:tracker.Follow(host,hostPid,dpi,usage??dock.NativeRing,active);
                 if(direct!=null){
-                    // Apply a real button movement in one step, with no hide/show cycle.
+                    // Only positions confirmed by the tracker reach the native strip.
                     if(direct!=lastAutomation||!aligned){
                         dock.CopyGeometry(direct);lastAutomation=direct;aligned=true;filter.Clear();
                     }
@@ -356,16 +418,21 @@ internal partial class Companion {
             if(!ui.Follow){x+=dx*dpi;y+=dy*dpi;}
         }
         int left=(int)Clamp(x,screen.Left+2,screen.Right-width-2),top=(int)Clamp(y,screen.Top+2,screen.Bottom-height-2);
+        if(open){
+            var panel=new D.Rectangle(left,top,width,height);
+            foreach(var bar in StatusBars())panel=ClearStatusBar(panel,bar,screen,dpi,true);
+            left=panel.X;top=panel.Y;height=panel.Height;
+        }
         R cur;GetWindowRect(hwnd,out cur);
         if(cur.Left!=left||cur.Top!=top||cur.Width!=width||cur.Height!=height)
             SetWindowPos(hwnd,IntPtr.Zero,left,top,width,height,0x14);
     }
-    void SetOpen(bool yes,bool focus){
+    void SetOpen(bool yes,bool focus,int page=0){
         ClearHover();
         if(open&&!yes&&ui.Follow&&aligned) nextAlign=DateTime.UtcNow.AddMilliseconds(330);
-        open=yes;pressed=dragging=false;ui.Mini.ReleaseMouseCapture();
+        open=yes;pressed=dragging=false;downChip=0;ui.Mini.ReleaseMouseCapture();
         win.Content=open?ui.Full:ui.Follow?null:ui.Mini;
-        if(open)ui.Go(0);
+        if(open)ui.Go(page);else ui.Render(ui.V,false);
         win.Title=open?AppName:AppName+" · 状态条";
         PlaceStrip();
         if(focus){wasActive=false;win.Activate();}
@@ -374,8 +441,8 @@ internal partial class Companion {
         standalone=!HostVisible()||Pid(GetForegroundWindow())!=hostPid;
         open=true;nextPoll=DateTime.MinValue;SetOpen(true,true);
     }
-    void ResetLocation(){ui.Follow=false;dx=dy=0;Save();ui.Render(ui.V);Position();}
-    void InlineMode(){ui.Follow=true;ui.Bottom=false;dx=dy=0;filter.Clear();nextAlign=DateTime.MinValue;Save();ui.Render(ui.V);Position();}
+    void ResetLocation(){ui.Follow=false;dx=dy=0;Save();ui.Render(ui.V,open);Position();}
+    void InlineMode(){ui.Follow=true;ui.Bottom=false;dx=dy=0;filter.Clear();nextAlign=DateTime.MinValue;Save();ui.Render(ui.V,open);Position();}
     void Tick(){
         if(shutdown)return;
         if(wake.WaitOne(0)){OpenDashboard();return;}
@@ -386,16 +453,20 @@ internal partial class Companion {
             filter.Clear();return;
         }
         Locate(fg);
+        if(notice!=null&&notice.IsVisible&&(fg!=host||previous!=host||inSettings||open||timer.ElapsedMilliseconds>=hideNoticeAt))notice.Hide();
         if(launchedWithCodex){
             if(host!=IntPtr.Zero)exitAfter=DateTime.UtcNow.AddSeconds(12);
             else if(!open&&DateTime.UtcNow>exitAfter){Quit();return;}
         }
         if(previous!=host||previousProcess!=hostPid){
-            selectionRevision++;activePool=null;appliedRoute=null;inSettings=false;
-            ClearHover();probe.Reset();filter.Clear();lastAutomation=null;nextAlign=DateTime.MinValue;
-            if(host==IntPtr.Zero){ResetAnchor();if(inline!=null)inline.Clear();}
+            pickerHistory.Reset();
+            selectionRevision++;activePool=null;appliedRoute=null;inSettings=inDraft=false;
+            // Never reframe the previous window's model coordinates into a
+            // different host while its own selector is being acquired.
+            ClearHover();ResetAnchor();nextAlign=DateTime.MinValue;
+            if(inline!=null)inline.Clear();
             nextPoll=DateTime.MinValue;dirty=true;
-            ui.Render(new View{Desktop=hostPid!=0});
+            ui.Render(new View{Desktop=hostPid!=0},open);
         }
         int active=Pid(fg);bool mine=active==pid,atHost=host!=IntPtr.Zero&&active==hostPid&&HostVisible();
         if(atHost)standalone=false;
@@ -429,8 +500,13 @@ internal partial class Companion {
         if(reading){dirty=true;return;}
         reading=true;string route=null,previousRoute=appliedRoute;bool force=dirty,all=reload;dirty=reload=false;
         int revision=selectionRevision;ConversationPool pool=null;
-        bool settings=inSettings;
+        bool settings=inSettings,draft=inDraft;
         int process=hostPid;IntPtr window=host;
+        var sample=tracker==null||settings||standalone?null:tracker.Selection(window);
+        var choice=sample==null?ModelChoice.Empty:sample.Choice;
+        if((inDraft||!string.IsNullOrEmpty(previousRoute))&&sample!=null)pickerHistory.Add(sample);
+        var presented=ui.V;
+        if(presented!=null&&!presented.Manual&&!presented.Picker.Same(choice))force=true;
         try{
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds()/60;
             View v=await Task.Run(delegate(){
@@ -439,28 +515,51 @@ internal partial class Companion {
                 routes.ForgetClosed(h=>IsWindow(new IntPtr(h))&&Pid(new IntPtr(h))==process);
                 route=routes.Read(process,window.ToInt64());
                 settings=routes.InSettings(window.ToInt64());
-                bool moved=route!=previousRoute;
-                if(!force&&!all&&!moved&&DateTime.UtcNow<nextData)return null;
-                nextData=DateTime.UtcNow.AddMilliseconds(1500);
-                if(all)data=new Catalog(data.Home);
-                bool changed=data.Refresh();
+                draft=routes.InDraft(window.ToInt64());
+                bool moved=route!=previousRoute||draft!=inDraft;
+                bool changed;
+                if(!force&&!all&&!moved&&DateTime.UtcNow<nextData){
+                    if(settings||!data.RefreshRoute(presented,route))return null;
+                    changed=true;
+                }else{
+                    nextData=DateTime.UtcNow.AddMilliseconds(1500);
+                    if(all)data=new Catalog(data.Home);
+                    changed=data.Refresh(route);
+                }
                 // The first catalog scan can outlast a navigation.
                 route=routes.Read(process,window.ToInt64());
                 settings=routes.InSettings(window.ToInt64());
+                draft=routes.InDraft(window.ToInt64());
                 pool=route==null?localPool:routes.Pool(window.ToInt64());
-                return changed||force||all||route!=previousRoute||now!=minute?data.ForPanel(pool,DateTime.Now,route):null;
+                return changed||force||all||route!=previousRoute||draft!=inDraft||now!=minute?data.ForPanel(pool,DateTime.Now,route):null;
             });
             if(shutdown)return;
             if(revision!=selectionRevision||process!=hostPid||window!=host){dirty=true;return;}
             SettingsPage(settings);
             if(v!=null){
-                if(route!=appliedRoute||activePool!=pool){ClearHover();filter.Clear();nextAlign=DateTime.MinValue;}
-                activePool=pool;appliedRoute=route;
+                bool navigation=route!=appliedRoute||activePool!=pool||draft!=inDraft;
+                // Keep a pressed button (or scrollbar thumb) alive until release.
+                if(!navigation&&open&&win.IsMouseCaptureWithin){dirty=true;return;}
+                if(navigation){
+                    ClearHover();filter.Clear();nextAlign=DateTime.MinValue;
+                    // Only a confirmed new-chat composer can carry a sample
+                    // across the transition to a newly allocated thread ID.
+                    bool first=inDraft&&activePool!=null&&activePool==pool&&!string.IsNullOrEmpty(route);
+                    pickerHistory.Navigate(first);
+                    if(notice!=null&&notice.IsVisible)notice.Hide();
+                }
+                activePool=pool;appliedRoute=route;inDraft=draft;
                 if(pool!=null&&v.Current!=null&&!v.Manual)pool.Pin(route,"");
-                minute=now;ui.Render(v);Position();
+                if(!settings&&!v.Manual){
+                    if(!navigation)v.Picker=choice;
+                    if(v.Current!=null&&v.Current.Id==route)
+                        v.Before=pickerHistory.Before(window.ToInt64()+"|"+route,v.Current.Route.Started,v.Current.Turns==1);
+                }
+                v.Guard=guard.Choice;
+                minute=now;ui.Render(v,open);Position();CheckNotice(v);
             }
         }catch{
-            if(!shutdown){dirty=true;if(ui.V==null)ui.Render(new View{Errors=1});}
+            if(!shutdown){dirty=true;if(ui.V==null)ui.Render(new View{Errors=1},open);}
         }finally{
             reading=false;
             if(dirty)nextPoll=DateTime.MinValue;
@@ -470,11 +569,16 @@ internal partial class Companion {
         if(shutdown)return;
         shutdown=true;if(foregroundHook!=IntPtr.Zero)UnhookWinEvent(foregroundHook);
         if(tracker!=null)tracker.Dispose();heart.Stop();ClearHover();if(inline!=null)inline.Dispose();
-        if(fly!=null)fly.Close();menu.Dispose();win.Close();Application.Current.Shutdown();
+        if(fly!=null)fly.Close();if(notice!=null)notice.Close();if(menu!=null)menu.Dispose();win.Close();Application.Current.Shutdown();
+    }
+    void ShowMenu(){
+        if(menu==null)BuildMenu();
+        menu.Show(Forms.Cursor.Position);
     }
     void BuildMenu(){
         menu=new Forms.ContextMenuStrip();menu.Font=new D.Font("Microsoft YaHei UI",9);
         menu.Items.Add("展开 Codex Pulse",null,(s,e)=>OpenDashboard());
+        menu.Items.Add("模型路由与子代理",null,(s,e)=>SetOpen(true,true,7));
         menu.Items.Add("收起为状态条",null,(s,e)=>SetOpen(false,false));
         menu.Items.Add("跟随当前对话",null,(s,e)=>ui.Select(""));
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -486,7 +590,15 @@ internal partial class Companion {
         menu.Items.Add("退出",null,(s,e)=>Quit());
         menu.Opened+=(s,e)=>{menuUp=true;ClearHover();};menu.Closed+=(s,e)=>menuUp=false;
     }
+    IntPtr StripActivation(IntPtr h,int msg,IntPtr w,IntPtr l,ref bool handled){
+        // WM_MOUSEACTIVATE: only the movable strip should return MA_NOACTIVATE.
+        if(msg==0x21&&!open){handled=true;return new IntPtr(3);}
+        return IntPtr.Zero;
+    }
     void Bind(){
+        HwndSource.FromHwnd(hwnd).AddHook(StripActivation);
+        ui.SetGuard=ChangeGuard;
+        ui.ReadStartupOptions=ReadStartupOptions;
         ui.Exit=Quit;ui.Collapse=()=>SetOpen(false,false);
         ui.TogglePin=()=>{ui.Pinned=!ui.Pinned;Save();ui.Render(ui.V);};
         ui.SwitchMode=()=>{ui.Bottom=!ui.Bottom;ResetLocation();};
@@ -498,9 +610,9 @@ internal partial class Companion {
         };
         win.KeyDown+=(s,e)=>{if(e.Key==Key.Escape){if(ui.Page==0)ui.Collapse();else ui.Go(0);e.Handled=true;}};
         win.Closing+=(s,e)=>{if(!shutdown){e.Cancel=true;ui.Collapse();}};
-        ui.Mini.MouseRightButtonUp+=(s,e)=>{e.Handled=true;menu.Show(Forms.Cursor.Position);};
+        ui.Mini.MouseRightButtonUp+=(s,e)=>{e.Handled=true;ShowMenu();};
         ui.Mini.MouseLeftButtonDown+=(s,e)=>{
-            GetCursorPos(out down);oldx=dx;oldy=dy;pressed=true;dragging=false;ui.Mini.CaptureMouse();e.Handled=true;
+            GetCursorPos(out down);downChip=ChipAt(down);oldx=dx;oldy=dy;pressed=true;dragging=false;ui.Mini.CaptureMouse();e.Handled=true;
         };
         ui.Mini.MouseMove+=(s,e)=>{
             if(!pressed||e.LeftButton!=MouseButtonState.Pressed||ui.Inline)return;
@@ -511,16 +623,25 @@ internal partial class Companion {
         };
         ui.Mini.MouseLeftButtonUp+=(s,e)=>{
             if(!pressed)return;pressed=false;ui.Mini.ReleaseMouseCapture();e.Handled=true;
-            if(dragging){dragging=false;Save();}else pointer.Start();
+            if(dragging){dragging=false;downChip=0;Save();}
+            else{D.Point pt;if(GetCursorPos(out pt))FinishClick(pt);}
         };
         ui.Mini.LostMouseCapture+=(s,e)=>{pressed=false;};
-        ui.Mini.KeyDown+=(s,e)=>{if(e.Key==Key.Enter||e.Key==Key.Space)SetOpen(true,true);};
+        ui.Mini.KeyDown+=(s,e)=>{
+            if(e.Key!=Key.Enter&&e.Key!=Key.Space)return;
+            e.Handled=true;
+            D.Point pt;R r;
+            if(!open&&StripVisible&&GetCursorPos(out pt)&&GetWindowRect(StripHandle,out r)){
+                int chip=ChipAt(pt);
+                if(chip>0){pointer.Start();InspectAt(pt,r,chip);}
+            }
+        };
     }
     public void Run(EventWaitHandle signal,bool background){
         wake=signal;
         string home=Environment.GetEnvironmentVariable("CODEX_HOME");
         if(string.IsNullOrEmpty(home)||!Directory.Exists(home))home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
-        data=new Catalog(home);contextOption=new ContextOption(home);ui=new Dashboard();LoadSettings();ui.Render(null);
+        data=new Catalog(home);contextOption=new ContextOption(home);ui=new Dashboard();LoadSettings();LoadGuard();ui.Render(null,false);
         win=new Window{Title=AppName,WindowStyle=WindowStyle.None,ShowInTaskbar=false,AllowsTransparency=true,Background=Brushes.Transparent,
             ResizeMode=ResizeMode.NoResize,ShowActivated=false,Topmost=!ui.Follow,Width=356,Height=500,SizeToContent=SizeToContent.Manual,WindowStartupLocation=WindowStartupLocation.Manual};
         hwnd=new WindowInteropHelper(win).EnsureHandle();
@@ -534,7 +655,7 @@ internal partial class Companion {
             }
         };
         foregroundHook=SetWinEventHook(3,3,IntPtr.Zero,foregroundEvent,0,0,0);
-        InitHover();Bind();BuildMenu();
+        InitHover();Bind();
         IntPtr fg=GetForegroundWindow();Locate(fg);
         open=false;win.Content=ui.Follow?null:ui.Mini;
         win.Title=AppName+" · 状态条";
@@ -557,6 +678,8 @@ internal partial class Companion {
             bool bg=args.Contains("--tray")||args.Contains("--background")||args.Contains("--with-codex");
             if(!first){if(!bg)signal.Set();return;}
             try{
+                // Limit this policy to Pulse. The host keeps its own renderer.
+                RenderOptions.ProcessRenderMode=RenderMode.SoftwareOnly;
                 var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
                 var instance=new Companion{launchedWithCodex=args.Contains("--with-codex"),exitAfter=DateTime.UtcNow.AddSeconds(90)};
                 instance.Run(signal,bg);

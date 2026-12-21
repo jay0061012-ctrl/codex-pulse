@@ -115,7 +115,32 @@ internal partial class Dock {internal void LoadFixture(Bitmap b){w=b.Width;h=b.H
         }
     }
   }
+  static void CheckSelectorMotion(double scale){
+    var motion=new SelectorMotion();
+    Func<int,int,Dock> place=(x,y)=>new Dock{Picker=(int)Math.Round(x*scale),ModelMid=(int)Math.Round(y*scale)};
+    var live=place(1072,779);
+    var stray=place(450,367);
+    if(!motion.Accept(null,live,false,scale,0))throw new Exception("initial selector delayed");
+    for(int i=0;i<200;i++){
+        int at=1+200*i;
+        if(motion.Accept(live,stray,false,scale,at))throw new Exception("accepted a single bad position");
+        if(!motion.Accept(live,live,false,scale,at+60))throw new Exception("normal position delayed");
+        if(motion.Accept(live,stray,false,scale,at+120))throw new Exception("remembered stale candidate");
+        motion.Reset();
+    }
+    if(!motion.Accept(live,place(600,779),false,scale,41000))throw new Exception("sidebar lag");
+    if(!motion.Accept(live,place(1072,738),false,scale,41020))throw new Exception("small vertical adjustment delayed");
+    if(motion.Accept(live,stray,false,scale,41100)||motion.Accept(live,stray,false,scale,41120))
+        throw new Exception("candidate accepted too soon");
+    if(motion.Accept(live,place(750,367),false,scale,41160))throw new Exception("different target confirmed");
+    if(!motion.Accept(live,place(749,366),false,scale,41220))throw new Exception("stable new row rejected");
+    if(motion.Accept(live,stray,false,scale,42000)||motion.Accept(live,stray,false,scale,43000))
+        throw new Exception("expired read reused");
+    if(!motion.Accept(live,stray,true,scale,43001))throw new Exception("real window movement delayed");
+  }
   static int Main(string[] a){
+    foreach(double scale in new[]{1,1.25,1.5,2,2.5,3})CheckSelectorMotion(scale);
+    Console.WriteLine("PASS | 1200 transient jumps rejected, stable row confirmed, horizontal and host movement immediate");
     foreach(double scale in new[]{1,1.25,1.5,2,2.5,3})Typing(scale);
     Console.WriteLine("PASS | 1440 typing frames / clipped edge / IME gaps / real pane changes");
     foreach(double scale in new[]{1,1.25,1.5,2,2.5,3})Stress(scale);

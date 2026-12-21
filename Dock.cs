@@ -335,6 +335,26 @@ internal partial class Dock {
     }
 }
 
+// UI Automation can briefly report a control in the message area while
+// rebuilding the composer. Only a second independent read may move a
+// stationary window's toolbar to a substantially different row.
+internal sealed class SelectorMotion {
+    internal const int ConfirmMs=60;
+    long since=-1;
+    int x,y;
+    internal void Reset(){since=-1;}
+    internal bool Accept(Dock old,Dock next,bool frameChanged,double dpi,long now){
+        if(old==null||frameChanged||Math.Abs(old.ModelMid-next.ModelMid)<100*dpi){
+            Reset();return true;
+        }
+        if(since<0||now-since>300||Math.Abs(next.Picker-x)>4*dpi||Math.Abs(next.ModelMid-y)>4*dpi){
+            x=next.Picker;y=next.ModelMid;since=now;return false;
+        }
+        if(now-since<ConfirmMs)return false;
+        Reset();return true;
+    }
+}
+
 // Pixel fallback. Missing, obscured or unconfirmed measurements never revoke
 // a usable position. Window lifetime is handled separately by Companion.
 internal sealed class DockFilter {

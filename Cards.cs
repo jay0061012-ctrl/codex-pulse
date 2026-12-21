@@ -9,37 +9,59 @@ using System.Windows.Controls.Primitives;
 namespace Pulse {
 internal partial class Dashboard {
     const double W=356;
-    public Border Full,Mini;
+    public Border Mini;
+    Border full;
+    public Border Full {get{EnsurePanel();return full;}}
     ScrollViewer scroll; Grid root;Border top,foot;TextBlock updated;
     public Action Collapse=delegate{},Exit=delegate{},TogglePin=delegate{},Reset=delegate{},Rescan=delegate{},SwitchMode=delegate{},SwitchStart=delegate{};
     public Action<string> Select=delegate{};
     public bool Pinned=false,Bottom=false,AutoStart=false,Follow=true;
     public bool? StartWithCodex=null;
     public Action SwitchCodexStart=delegate{};
+    public Action ReadStartupOptions=delegate{};
     public bool Inline;
     int gap;
     public Action SelectInline=delegate{};
     public int Page;
     public View V;
     public Dashboard(){
-        root=new Grid();
-        root.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});root.RowDefinitions.Add(new RowDefinition());root.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-        top=new Border();foot=new Border();
-        scroll=new ScrollViewer{Template=ScrollSkin,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(0),Margin=new Thickness(12,0,6,0),CanContentScroll=false,PanningMode=PanningMode.VerticalOnly};
-        root.Children.Add(top);Grid.SetRow(scroll,1);root.Children.Add(scroll);Grid.SetRow(foot,2);root.Children.Add(foot);
-        Full=Box(root,Base,16,0,0,"#414246");Full.Width=W;Full.ClipToBounds=true;
-        Mini=Box(null,Card,12,4,2,Edge);Mini.Language=Full.Language=Lang;
-        TextOptions.SetTextRenderingMode(Full,TextRenderingMode.Grayscale);
+        Mini=Box(null,Card,12,4,2,Edge);Mini.Language=Lang;
         TextOptions.SetTextRenderingMode(Mini,TextRenderingMode.Grayscale);
         ToolTipService.SetIsEnabled(Mini,false);
     }
-    public void Go(int page){Page=page;scroll.ScrollToTop();Render(V);}
-    public void Render(View v){
+    void EnsurePanel(){
+        if(full!=null)return;
+        root=new Grid();
+        root.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});root.RowDefinitions.Add(new RowDefinition());root.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        top=new Border();foot=new Border();
+        scroll=new ScrollViewer{Template=ScrollSkin.Value,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(0),Margin=new Thickness(12,0,6,0),CanContentScroll=false,PanningMode=PanningMode.VerticalOnly};
+        root.Children.Add(top);Grid.SetRow(scroll,1);root.Children.Add(scroll);Grid.SetRow(foot,2);root.Children.Add(foot);
+        full=Box(root,Base,16,0,0,"#414246");full.Width=W;full.ClipToBounds=true;
+        full.Language=Lang;
+        TextOptions.SetTextRenderingMode(full,TextRenderingMode.Grayscale);
+    }
+    public void Go(int page){
+        if(page==4&&Page!=4)ReadStartupOptions();
+        Page=page;Render(V);scroll.ScrollToTop();
+    }
+    public void Render(View v,bool expanded=true){
+        if(Page!=7||V==null||V.Current==null||v==null||v.Current==null||
+            v.Current.Account!=V.Current.Account||v.Current.Id!=V.Current.Id){
+            agentFilter=agentPage=0;
+        }
         if(Page!=6||V==null||V.Current==null||v==null||v.Current==null||
             v.Current.Account!=V.Current.Account||v.Current.Id!=V.Current.Id)trendOpen=previousWeek=false;
         V=v;Log l=v==null?null:v.Current;
+        MakeStrip();
+        // Flyouts and notices use V directly. Drop the inactive page, including
+        // action closures that reference the last conversation or quota history.
+        if(!expanded){
+            if(top!=null&&top.Child!=null){top.Child=foot.Child=null;scroll.Content=null;updated=null;}
+            return;
+        }
+        EnsurePanel();
         var title=Page==0?Row(Icon("pulse",16,Sub),Margin(Txt("Codex Pulse",16,Text,true),8)):
-            Row(ActionBox(Icon("back",17),()=>Go(0),"返回仪表盘",Muted,6,6),Margin(Txt(new[]{"","选择会话","用量明细","上下文详情","面板设置","速度详情","额度详情"}[Page],15,Text,true),9));
+            Row(ActionBox(Icon("back",17),()=>Go(0),"返回仪表盘",Muted,6,6),Margin(Txt(new[]{"","选择会话","用量明细","上下文详情","面板设置","速度详情","额度详情","模型路由与子代理"}[Page],15,Text,true),9));
         var buttons=Row(ActionBox(Icon("pin",17,Pinned?Blue:Sub),TogglePin,Pinned?"取消固定，点击聊天时收起":"展开后保持面板打开",Pinned?"#28354A":"#00000000",6,6),
             Margin(ActionBox(Icon("more",16),()=>Go(Page==4?0:4),"面板设置",Page==4?Muted:"#00000000",6,6),3),
             Margin(ActionBox(Icon("min",17),Collapse,"收起为状态条",Muted,6,6),4));
@@ -53,24 +75,25 @@ internal partial class Dashboard {
         }
         top.Child=Margin(head,16,12,16,12);
         var c=new StackPanel();
-        if(Page==4)Settings(c);
+        if(Page==7&&v!=null)RoutingDetails(c);
+        else if(Page==4)Settings(c);
         else if(Page==1&&v!=null)Sessions(c);
         else if(l==null){
             c.Children.Add(Tile(Heading("pulse",v==null?"正在读取本机统计":v.Desktop?"等待当前对话":"等待会话数据",Dot(Blue)),Margin(Note(v==null?"正在检查本地 Codex 记录…":v.Desktop?"当前对话还没有匹配到本机记录。匹配后会自动显示模型和用量。":"尚无本机会话记录。"),0,12)));
             if(v!=null&&v.Choices.Count>0)c.Children.Add(More("选择会话",()=>Go(1),"手动选择会话"));
+            if(v!=null)c.Children.Add(RoutingLink(false));
         }else switch(Page){
             case 2:Usage(c,l);break;
             case 3:ContextDetails(c,l);break;
             case 5:SpeedDetails(c,l);break;
             case 6:QuotaDetails(c);break;
-            default:c.Children.Add(SpeedCard(l));c.Children.Add(UsageCard(l));c.Children.Add(QuotaCard());c.Children.Add(ContextCard(l));break;
+            default:c.Children.Add(RoutingLink(false));c.Children.Add(SpeedCard(l));c.Children.Add(UsageCard(l));c.Children.Add(QuotaCard());c.Children.Add(ContextCard(l));break;
         }
         if(v!=null&&v.Errors>0)c.Children.Add(Margin(Note(v.Errors+" 条记录或文件暂时无法读取，统计可能不完整。",12,Amber),4,4,4,8));
         double offset=scroll.VerticalOffset;scroll.Content=c;if(offset>0)scroll.ScrollToVerticalOffset(offset);
         updated=Txt("",12,Dim);UpdateClock();
         foot.Child=Margin(Pair(Row(Margin(Dot(l!=null&&l.Running?Green:Dim,6),0,0,6),updated),
             ActionBox(Row(Icon("refresh",13,Sub),Margin(Txt("刷新",11.5,Sub),4)),Rescan,"立即刷新本机数据")),16,2,11,7);
-        MakeStrip();
     }
     public void UpdateClock(){
         if(updated==null)return;Log l=V==null?null:V.Current;
@@ -161,6 +184,7 @@ internal partial class Dashboard {
     }
     void ContextDetails(StackPanel c,Log l){
         c.Children.Add(ContextCard(l));
+        c.Children.Add(RoutingLink(false));
         c.Children.Add(Tile(Heading("chart","会话步骤",Txt(l.Steps+" 步",13,Sub)),Margin(Mix(new long[]{l.Tools,l.Replies,l.Users,l.Thinking},new[]{"#B8BDCA","#4789FF",Green,"#767982"},10),0,15,0,8),
           Item("工具与命令",N(l.Tools),"#C4CAD6"),Item("模型回复",N(l.Replies),Blue),Item("用户输入",N(l.Users),Green),Item("推理步骤",N(l.Thinking),"#BABDC4"),Div(),Item("命令 / 文件修改",N(l.Commands)),Item("MCP 调用",N(l.Mcp)),Item("其他工具",N(l.Other))));
         Tokens t=l.Last;
@@ -211,7 +235,7 @@ internal partial class Dashboard {
             ActionBox(Pair(Txt("随 Codex 启动"),Txt(StartWithCodex==null?"未确认":StartWithCodex==true?"开":"关",13,Blue)),SwitchCodexStart,"打开 Codex 时自动启动仪表盘",Card,1,8),
             Div(6),ActionBox(Pair(Txt("登录 Windows 后启动"),Txt(AutoStart?"开":"关",13,Blue)),SwitchStart,"仅控制 Codex Pulse",Card,1,8),
             Div(6),ActionBox(Pair(Txt("退出 Codex Pulse",13,"#FDA4A4"),Icon("close",16,Sub)),Exit,"关闭面板并退出后台进程",Card,1,8)));
-            c.Children.Add(Tile(Heading("info","本机统计",Txt("v2.8.3",12,Dim)),Div(),
+            c.Children.Add(Tile(Heading("info","本机统计",Txt("v2.9.9",12,Dim)),Div(),
             Note("根据本机 Codex 桌面日志中的窗口和对话编号匹配会话记录。不读取凭据，不向网络发送数据。",12.5,Sub),
             Margin(Note("悬停查看数据，右键图标可打开总览和设置。随 Codex 静默启动，不显示托盘图标。"),0,10)));
     }

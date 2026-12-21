@@ -13,10 +13,10 @@ internal partial class Dashboard {
 
     FrameworkElement TrendSection(){
         var body=new Border();
-        Border toggle=null;
+        Button toggle=null;
         Action refresh=delegate{
             string verb=trendOpen?"收起":"展开";
-            toggle.Child=Pair(Row(Margin(Icon("trend",16,Blue),0,0,7),Txt("7 天消耗趋势",13,Text,true)),
+            toggle.Content=Pair(Row(Margin(Icon("trend",16,Blue),0,0,7),Txt("7 天消耗趋势",13,Text,true)),
                 Row(Txt(verb,12,Blue),Margin(Icon(trendOpen?"up":"down",16,Blue),3)));
             AutomationProperties.SetName(toggle,verb+"7 天消耗趋势");
             body.Child=trendOpen?TrendBody():null;
@@ -36,7 +36,7 @@ internal partial class Dashboard {
         var range=Txt("",12,Dim);
         var plot=new Border{Margin=new Thickness(0,6,0,0)};
         var tabs=Row();
-        var buttons=new Border[2];
+        var buttons=new Button[2];
         var today=V.Date==default(DateTime)?DateTime.Today:V.Date.Date;
         var data=V.QuotaTrend==null?new Dictionary<DateTime,List<double>>():V.QuotaTrend.Value;
         Action update=delegate{
@@ -45,7 +45,7 @@ internal partial class Dashboard {
             for(int j=0;j<2;j++){
                 bool selected=previousWeek==(j==1);
                 buttons[j].Background=C(selected?"#273C5B":"#00000000");
-                ((TextBlock)buttons[j].Child).Foreground=C(selected?Blue:Sub);
+                ((TextBlock)buttons[j].Content).Foreground=C(selected?Blue:Sub);
                 AutomationProperties.SetItemStatus(buttons[j],selected?"已选择":"");
             }
             plot.Child=DrawTrend(data,start,today);

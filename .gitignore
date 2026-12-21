@@ -8,5 +8,6 @@ obj/
 *.pdb
 position.txt
 last-model-position.txt
+route-guard.txt
 .env*
 .vs/

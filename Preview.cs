@@ -22,23 +22,23 @@ internal partial class Dashboard {
     }
 }
 class Preview {
-    static Border FindLink(DependencyObject root,string name){
-        Border b=root as Border;
-        if(b!=null&&b.Focusable&&AutomationProperties.GetName(b).Contains(name))return b;
+    static Button FindLink(DependencyObject root,string name){
+        Button b=root as Button;
+        if(b!=null&&AutomationProperties.GetName(b).Contains(name))return b;
         for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++){
-            Border hit=FindLink(VisualTreeHelper.GetChild(root,i),name);
+            Button hit=FindLink(VisualTreeHelper.GetChild(root,i),name);
             if(hit!=null)return hit;
         }
         return null;
     }
     static void Press(Dashboard ui,string name){
         ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
-        Border b=FindLink(ui.Full,name);
+        Button b=FindLink(ui.Full,name);
         Checks.Check(b!=null,"link "+name);
-        b.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+        b.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
     static void Navigate(Dashboard ui){
-        string[] labels={"","点击切换会话","查看本月每日用量","查看上下文与工具分布","面板设置","查看测速口径","查看额度记录"};
+        string[] labels={"","点击切换会话","查看本月每日用量","查看上下文与工具分布","面板设置","查看测速口径","查看额度记录","查看模型路由与子代理"};
         for(int i=1;i<labels.Length;i++){
             Press(ui,labels[i]);Checks.Check(ui.Page==i,"open details");
             Press(ui,"返回仪表盘");Checks.Check(ui.Page==0,"back");
@@ -57,8 +57,88 @@ class Preview {
         bmp.Render(e);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
         using(var file=File.Create(name+".png"))enc.Save(file);Console.WriteLine("{0} {1}",name,size);
     }
+    static void ModePreview(){
+        string model="gpt-6.3-astra";
+        var choice=new ModelChoice(model,"persistent");
+        var wire=ModelChoice.FromRequest(model,"disabled");
+        var turn=new TurnRoute{Context=choice,Applied=choice,Update=wire};
+        turn.Response(model,1);turn.Response(model,2);
+        var current=new Log{Model=model,Route=turn,Window=258400,Context=86300,Turns=1,Users=1,Replies=2,Thinking=3,Commands=4};
+        var v=new View{Current=current,Picker=choice,Before=choice};
+        foreach(string selection in new[]{"persistent","ultra","max"}){
+            var chosen=new ModelChoice(model,selection);
+            var request=selection=="persistent"?wire:ModelChoice.FromRequest(model,selection=="ultra"?"xhigh":"max");
+            var child=new TurnRoute{Context=chosen,Applied=chosen,Update=request};
+            child.Response(model,3);
+            v.Agents.Add(new AgentRoute{Id=selection,Path="/root/"+(selection=="persistent"?"review":selection=="ultra"?"build":"test"),
+                Current=true,Running=true,State="运行中",Dispatch=request,Check=new RouteCheck(child,request)});
+        }
+        var ui=new Dashboard();ui.Render(v);ui.Go(7);
+        Checks.Check(!v.Alert,"mode example should be consistent");
+        Png(ui.Full,356,double.PositiveInfinity,"mode-example",2);
+        Png(ui.Flyout(4),328,double.PositiveInfinity,"mode-hover",2);
+    }
+    static void RoutePreview(){
+        ModePreview();
+        var stamp=RoutingChecks.FingerprintExample();
+        var simulation=new Dashboard();simulation.Render(stamp);simulation.Go(7);
+        Png(simulation.Full,356,725,"fingerprint-example",2);
+        Png(Dashboard.NoticeCard(stamp),328,double.PositiveInfinity,"fingerprint-notice",2);
+        Png(simulation.SelectorPreview(),double.PositiveInfinity,46,"fingerprint-strip",3);
+        var example=RoutingChecks.PreferenceExample();
+        example.Desktop=true;
+        var log=example.Current;
+        log.Window=258400;log.Context=86300;log.Turns=1;log.Users=1;log.Commands=5;log.Replies=2;log.Thinking=3;
+        var panel=new Dashboard();panel.Render(example);panel.Go(7);
+        Png(panel.Full,356,790,"guard-vs-route",2);
+        Png(Dashboard.NoticeCard(example),328,double.PositiveInfinity,"guard-notice",2);
+        Png(panel.SelectorPreview(),double.PositiveInfinity,46,"guard-strip",3);
+        ModelChoice updated=ModelChoice.Empty;panel.SetGuard=choice=>updated=choice;
+        Press(panel,"按当前选择固定");
+        Checks.Check(updated.Same(example.Picker)&&!example.Alert,"explicit update uses picker");
+        example.Guard=ModelChoice.Empty;panel.Render(example);
+        Png(panel.Flyout(4),328,double.PositiveInfinity,"pending-hover",2);
+        Press(panel,"子代理筛选 · 待核对");
+        Png(panel.Full,356,790,"pending-agents",2);
+        Checks.Check(AutomationProperties.GetItemStatus(FindLink(panel.Full,"子代理筛选 · 待核对"))=="已选择","pending filter");
+        var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-preview-"+Guid.NewGuid().ToString("N")));
+        try{
+            var view=RoutingChecks.Fixture(dir.FullName,128);
+            var model=new ModelChoice("gpt-6.3-astra","max");
+            view.Picker=view.Before=model;
+            var ui=new Dashboard();ui.Render(view);ui.Fit(380);
+            var hover=ui.Flyout(4);
+            Png(hover,328,double.PositiveInfinity,"route-hover",2);
+            int target=0;ui.Details=page=>target=page;
+            var link=FindLink(hover,"展开路由");
+            Checks.Check(link!=null,"context hover routing link");
+            link.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Checks.Check(target==7,"routing link target");
+            ui.Go(7);Png(ui.Full,356,812,"route-example",2);
+            Png(Dashboard.NoticeCard(view),328,double.PositiveInfinity,"route-notice",2);
+            Png(ui.SelectorPreview(),double.PositiveInfinity,46,"route-strip",3);
+            ModelChoice guard=ModelChoice.Empty;ui.SetGuard=choice=>guard=choice;
+            Press(ui,"固定当前配置");Checks.Check(guard.Same(model),"set guard");
+            view.Guard=guard;
+            view.Picker=new ModelChoice("gpt-6.2-sol","low");ui.Render(view);
+            Checks.Check(view.PreferenceDiffers&&view.Alert&&Dashboard.NoticeText(view).StartsWith("子代理 "),"real agent issue wins over preference");
+            Png(ui.Full,356,812,"route-guard",2);
+            Press(ui,"取消固定");Checks.Check(!guard.Known,"unset guard");
+            Press(ui,"下一页子代理");Press(ui,"上一页子代理");
+            Press(ui,"子代理筛选 · 待核对");ui.Render(view);
+            Checks.Check(FindLink(ui.Full,"下一页子代理")==null,"only one pending child among 128");
+            Press(ui,"子代理筛选 · 差异");ui.Render(view);
+            ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
+            Checks.Check(AutomationProperties.GetItemStatus(FindLink(ui.Full,"子代理筛选 · 差异"))=="已选择","filter survived refresh");
+            Press(ui,"子代理筛选 · 全部");Press(ui,"子代理筛选 · 本轮");
+            Console.WriteLine("PASS | route hover, guard buttons, 128-agent pagination and filter refresh");
+        }finally{
+            if(dir.Parent.FullName.TrimEnd('\\')==Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\')&&dir.Name.StartsWith("pulse-preview-",StringComparison.Ordinal))dir.Delete(true);
+        }
+    }
     [STAThread] static void Main(){
         try{
+            RenderOptions.ProcessRenderMode=System.Windows.Interop.RenderMode.SoftwareOnly;
             var app=new Application();var reader=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
             reader.Refresh();var v=reader.Read("",DateTime.Now);
             foreach(var process in System.Diagnostics.Process.GetProcessesByName("ChatGPT"))using(process){
@@ -106,7 +186,8 @@ class Preview {
             }
             ui.Fit(0);
             Png(ui.Full,356,670,"short",1);if(v.Current!=null)Navigate(ui);
-            foreach(int i in new[]{2,3,4,5,6}){ui.Go(i);Png(ui.Full,356,820,"page"+i,1);}
+            foreach(int i in new[]{2,3,4,5,6,7}){ui.Go(i);Png(ui.Full,356,820,"page"+i,1);}
+            RoutePreview();
             var prev=v.Choices.FirstOrDefault(x=>x.Completed>0);
             if(prev!=null){ui.Page=0;var v2=reader.Read(prev.Id,DateTime.Now);v2.Current.Title="Codex · 已完成的会话";ui.Render(v2);Png(ui.Full,356,double.PositiveInfinity,"prev",1);}
             ui.Page=0;ui.Render(new View());Png(ui.Full,356,480,"empty",1);

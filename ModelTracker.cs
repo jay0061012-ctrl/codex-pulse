@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
@@ -20,8 +21,16 @@ internal sealed class ComposerPresence {
     }
 }
 // Read the selector's actual button, even behind the IME or another window.
-// No automation actions, message text or names are needed for positioning.
+// For route checks read only this button's label, never the editor value.
 internal sealed class ModelTracker : IDisposable {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Frame {
+        public int Left,Top,Right,Bottom;
+        internal bool Moved(Frame prior){
+            return Left!=prior.Left||Top!=prior.Top||Right!=prior.Right||Bottom!=prior.Bottom;
+        }
+    }
+    [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr window,out Frame frame);
     sealed class Target {
         internal IntPtr Handle;
         internal int Pid;
@@ -32,11 +41,14 @@ internal sealed class ModelTracker : IDisposable {
     sealed class Fix {
         internal Target For;
         internal Dock Geometry;
+        internal PickerHistory.Reading Selection;
         internal long At;
     }
     readonly AutoResetEvent changed=new AutoResetEvent(false);
     readonly Action notify;
     readonly Stopwatch clock=Stopwatch.StartNew();
+    readonly SelectorMotion motion=new SelectorMotion();
+    Frame lastFrame;
     volatile Target target;
     volatile Fix latest;
     volatile bool stopped,foreground;
@@ -56,6 +68,7 @@ internal sealed class ModelTracker : IDisposable {
     }
     internal Dock Follow(IntPtr window,int pid,double dpi,bool native,bool active){
         var t=target;
+        bool resume=active&&!foreground;
         foreground=active;
         if(window==IntPtr.Zero){
             if(t!=null){target=null;latest=null;changed.Set();}
@@ -65,14 +78,19 @@ internal sealed class ModelTracker : IDisposable {
             target=new Target{Handle=window,Pid=pid,Dpi=dpi,Native=native};
             changed.Set();return null;
         }
+        if(resume)Wake();
         var f=latest;
         return f!=null&&f.For==t&&clock.ElapsedMilliseconds-f.At<450?f.Geometry:null;
     }
     internal bool HasComposer {
         get{var t=target;return t!=null&&t.Composer.Visible;}
     }
+    internal PickerHistory.Reading Selection(IntPtr window){
+        var f=latest;
+        return f!=null&&f.For==target&&f.For.Handle==window&&clock.ElapsedMilliseconds-f.At<600?f.Selection:null;
+    }
     public void Dispose(){stopped=true;changed.Set();}
-    void Forget(){button=body=access=null;priorBounds=Rect.Empty;checkRow=0;}
+    void Forget(){button=body=access=null;priorBounds=Rect.Empty;checkRow=0;motion.Reset();}
     static readonly OrCondition controls=new OrCondition(
         new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
         new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Edit));
@@ -149,6 +167,11 @@ internal sealed class ModelTracker : IDisposable {
             ModelMid=mid+(int)Math.Round(.8*scale),LastIcon=last,Picker=picker,NativeRing=t.Native,
             ComposerRight=(int)Math.Round(row.Right),Scale=scale};
     }
+    // Keep idle geometry reads sparse. Foreground row/selection samples
+    // still arrive about every 160 ms, with a brief burst during motion.
+    internal static int PollDelay(bool active,bool moving){
+        return active?(moving?4:40):200;
+    }
     void Watch(){
         Target bound=null;long fastUntil=0;
         while(!stopped){
@@ -162,21 +185,34 @@ internal sealed class ModelTracker : IDisposable {
                 if(model.IsEmpty||model.Width<=0||(now>=checkRow&&button.Current.IsOffscreen)){Forget();changed.WaitOne(25);continue;}
                 var previous=latest;
                 bool moved=model!=priorBounds||previous==null||previous.For!=t;
+                if(!moved)motion.Reset();
                 if(moved||now>=checkRow){
                     var geometry=Read(t,model);
                     if(geometry==null){Forget();changed.WaitOne(25);continue;}
                     if(t!=target||stopped)continue;
                     // An animation can advance between the row and selector reads.
-                    if(moved&&model!=button.Current.BoundingRectangle)continue;
+                    if(moved&&model!=button.Current.BoundingRectangle){motion.Reset();changed.WaitOne(PollDelay(foreground,true));continue;}
+                    Frame frame;
+                    if(!GetWindowRect(t.Handle,out frame)){Forget();changed.WaitOne(60);continue;}
+                    var prior=previous!=null&&previous.For==t?previous.Geometry:null;
+                    if(!motion.Accept(prior,geometry,frame.Moved(lastFrame),t.Dpi,now)){
+                        // Retain both the last accepted geometry and selector
+                        // label until this candidate survives a fresh read.
+                        changed.WaitOne(SelectorMotion.ConfirmMs);continue;
+                    }
+                    lastFrame=frame;
                     priorBounds=model;checkRow=now+150;
-                    latest=new Fix{For=t,Geometry=geometry,At=now};
+                    ModelChoice selected=ModelChoice.Empty;
+                    try{selected=ModelChoice.ParsePicker(button.Current.Name);}catch(ElementNotAvailableException){}
+                    var sample=new PickerHistory.Reading{At=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Choice=selected};
+                    latest=new Fix{For=t,Geometry=geometry,At=now,Selection=sample};
                     if(t.Composer.Observe(true,0,now)||moved||previous.Geometry.Left!=geometry.Left||previous.Geometry.ComposerRight!=geometry.ComposerRight||
                        now-previous.At>=450){
                         fastUntil=now+360;
                         notify();
                     }
                 }
-                changed.WaitOne(now<fastUntil||now<Interlocked.Read(ref boostUntil)?4:foreground?12:32);
+                changed.WaitOne(PollDelay(foreground,now<fastUntil||now<Interlocked.Read(ref boostUntil)));
             }catch(Exception){
                 // Electron can replace the entire composer while a pane opens.
                 // The WPF window keeps its last valid position during reacquisition.
