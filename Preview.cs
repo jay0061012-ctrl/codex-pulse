@@ -38,7 +38,7 @@ class Preview {
         b.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
     }
     static void Navigate(Dashboard ui){
-        string[] labels={"","点击切换会话","查看本月每日用量","查看上下文与工具分布","面板设置","查看测速口径","查看额度记录"};
+        string[] labels={"","点击切换会话","查看本月每日用量","查看上下文与工具分布","面板设置","查看测速口径","查看额度记录","查看模型路由与子代理"};
         for(int i=1;i<labels.Length;i++){
             Press(ui,labels[i]);Checks.Check(ui.Page==i,"open details");
             Press(ui,"返回仪表盘");Checks.Check(ui.Page==0,"back");
@@ -56,6 +56,39 @@ class Preview {
         var bmp=new RenderTargetBitmap((int)(size.Width*scale),(int)(size.Height*scale),scale*96,scale*96,PixelFormats.Pbgra32);
         bmp.Render(e);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
         using(var file=File.Create(name+".png"))enc.Save(file);Console.WriteLine("{0} {1}",name,size);
+    }
+    static void RoutePreview(){
+        var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-preview-"+Guid.NewGuid().ToString("N")));
+        try{
+            var view=RoutingChecks.Fixture(dir.FullName,128);
+            var model=new ModelChoice("gpt-6.3-astra","max");
+            view.Picker=view.Before=model;
+            var ui=new Dashboard();ui.Render(view);ui.Fit(380);
+            var hover=ui.Flyout(4);
+            Png(hover,328,double.PositiveInfinity,"route-hover",2);
+            int target=0;ui.Details=page=>target=page;
+            var link=FindLink(hover,"查看模型路由");
+            Checks.Check(link!=null,"context hover routing link");
+            link.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,1,MouseButton.Left){RoutedEvent=UIElement.MouseLeftButtonUpEvent});
+            Checks.Check(target==7,"routing link target");
+            ui.Go(7);Png(ui.Full,356,812,"route-example",2);
+            Png(Dashboard.NoticeCard(view),328,double.PositiveInfinity,"route-notice",2);
+            Png(ui.SelectorPreview(),double.PositiveInfinity,46,"route-strip",3);
+            ModelChoice guard=ModelChoice.Empty;ui.SetGuard=choice=>guard=choice;
+            Press(ui,"固定主模型与档位");Checks.Check(guard.Same(model),"set guard");
+            view.Guard=guard;view.GuardSince=view.Current.Started+1;
+            view.Picker=new ModelChoice("gpt-6.2-sol","low");ui.Render(view);
+            Png(ui.Full,356,812,"route-guard",2);
+            Press(ui,"取消固定主模型与档位");Checks.Check(!guard.Known,"unset guard");
+            Press(ui,"下一页子代理");Press(ui,"上一页子代理");
+            Press(ui,"子代理筛选 · 差异");ui.Render(view);
+            ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();
+            Checks.Check(AutomationProperties.GetItemStatus(FindLink(ui.Full,"子代理筛选 · 差异"))=="已选择","filter survived refresh");
+            Press(ui,"子代理筛选 · 全部");Press(ui,"子代理筛选 · 本轮");
+            Console.WriteLine("PASS | route hover, guard buttons, 128-agent pagination and filter refresh");
+        }finally{
+            if(dir.Parent.FullName.TrimEnd('\\')==Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\')&&dir.Name.StartsWith("pulse-preview-",StringComparison.Ordinal))dir.Delete(true);
+        }
     }
     [STAThread] static void Main(){
         try{
@@ -106,7 +139,8 @@ class Preview {
             }
             ui.Fit(0);
             Png(ui.Full,356,670,"short",1);if(v.Current!=null)Navigate(ui);
-            foreach(int i in new[]{2,3,4,5,6}){ui.Go(i);Png(ui.Full,356,820,"page"+i,1);}
+            foreach(int i in new[]{2,3,4,5,6,7}){ui.Go(i);Png(ui.Full,356,820,"page"+i,1);}
+            RoutePreview();
             var prev=v.Choices.FirstOrDefault(x=>x.Completed>0);
             if(prev!=null){ui.Page=0;var v2=reader.Read(prev.Id,DateTime.Now);v2.Current.Title="Codex · 已完成的会话";ui.Render(v2);Png(ui.Full,356,double.PositiveInfinity,"prev",1);}
             ui.Page=0;ui.Render(new View());Png(ui.Full,356,480,"empty",1);

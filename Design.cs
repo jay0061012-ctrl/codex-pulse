@@ -57,6 +57,8 @@ internal partial class Dashboard {
         return b;
     }
     static Dictionary<string,string> paths=new Dictionary<string,string>{
+        {"route","M6,1 A3,3 0 1 0 6.01,1 M18,1 A3,3 0 1 0 18.01,1 M6,17 A3,3 0 1 0 6.01,17 M6,7 L6,17 M18,7 L18,9 Q18,12 15,12 L9,12 Q6,12 6,15"},
+        {"warning","M12,2 A10,10 0 1 0 12.01,2 M12,7 L12,13 M12,16 L12,16.4"},
         {"pulse","M1,12 L6,12 9,4 14,20 17,12 23,12"},
         {"trend","M2,17 L9,10 14,14 22,5 M15,5 L22,5 22,12"},
         {"up","M6,15 L12,9 18,15"},

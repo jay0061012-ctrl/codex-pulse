@@ -27,6 +27,21 @@ internal partial class Companion {
             count+=CountWeekDashes(VisualTreeHelper.GetChild(node,i));
         return count;
     }
+    static void VerifyPersistent(){
+        var ui=new Dashboard();
+        var choice=new ModelChoice("gpt-6.3-astra","persistent");
+        var turn=new TurnRoute{Context=choice,Update=ModelChoice.FromRequest("","disabled")};
+        turn.Response(choice.Model,1);
+        var v=new View{Current=new Log{Route=turn},Picker=choice};
+        var dispatch=ModelChoice.FromRequest(choice.Model,"disabled");
+        v.Agents.Add(new AgentRoute{Id="a",Path="/root/worker",State="已完成",Current=true,Dispatch=dispatch,Check=new RouteCheck(turn,dispatch)});
+        ui.Render(v);ui.Go(7);
+        ui.Full.Measure(new Size(356,812));ui.Full.Arrange(new Rect(0,0,356,812));ui.Full.UpdateLayout();
+        string labels=ReadLabels(ui.Full);
+        Require(!v.Alert&&labels.Contains("Persistent")&&labels.Contains("差异 0")&&!labels.Contains("Disabled"),"Persistent UI");
+        Require(Descendants<TextBlock>(ui.Full).Count(x=>x.Text.Contains("Persistent")&&Convert.ToString(x.ToolTip).Contains("disabled"))>=2,"request alias tooltips");
+        Console.WriteLine("PASS | Persistent labels and raw-value tooltips on main and agent rows");
+    }
     static void VerifyWeeklyQuota(){
         var panel=new Dashboard();
         var limits=new Limits(null,DateTimeOffset.Now.ToUnixTimeMilliseconds());
@@ -118,6 +133,7 @@ internal partial class Companion {
         var foreground=GetForegroundWindow();
         var frame=TestWindow(700,430);frame.Show();
         host=new System.Windows.Interop.WindowInteropHelper(frame).Handle;hostPid=pid;
+        VerifyNotice(foreground);
         win=TestWindow(106,32);
         hwnd=new System.Windows.Interop.WindowInteropHelper(win).EnsureHandle();
         inline=new InlineControl(delegate{});
@@ -181,7 +197,39 @@ internal partial class Companion {
         inline.Dispose();
         win.Close();frame.Close();
     }
+    void VerifyNotice(IntPtr foreground){
+        var v=new View{Guard=new ModelChoice("gpt-6.3-astra","max"),Picker=new ModelChoice("gpt-6.2-sol","low")};
+        ShowNotice(v);notice.UpdateLayout();
+        long style=StyleOf(new System.Windows.Interop.WindowInteropHelper(notice).Handle,-20).ToInt64();
+        Require(notice.IsVisible&&(style&0x080000A0L)==0x080000A0L&&!notice.IsHitTestVisible,"alert activation or mouse capture");
+        Require(ReadLabels(notice).Contains("GPT-6.2 Sol")&&ReadLabels(notice).Contains("Max"),"alert labels");
+        Require(foreground==GetForegroundWindow(),"notice stole focus");
+        notice.Close();notice=null;
+        Console.WriteLine("PASS | non-activating click-through route warning and expected/current labels");
+    }
+    static void VerifyLocalPicker(){
+        foreach(var proc in System.Diagnostics.Process.GetProcessesByName("ChatGPT"))using(proc){
+            var window=proc.MainWindowHandle;
+            if(window==IntPtr.Zero||IsIconic(window)||!IsHost(proc))continue;
+            using(var probe=new ModelTracker(delegate{})){
+                probe.Follow(window,proc.Id,Math.Max(1,GetDpiForWindow(window)/96.0),false,true);
+                var clock=System.Diagnostics.Stopwatch.StartNew();
+                while(clock.ElapsedMilliseconds<2500){
+                    var sample=probe.Selection(window);
+                    if(sample!=null&&sample.Choice.Known){
+                        Require(probe.Selection(IntPtr.Zero)==null,"selector leaked to another window");
+                        Console.WriteLine("Live picker | {0}/{1} | sampled in {2} ms",sample.Choice.Model,sample.Choice.Effort,clock.ElapsedMilliseconds);
+                        return;
+                    }
+                    Thread.Sleep(30);
+                }
+            }
+        }
+        Console.WriteLine("Live picker | no accessible model button in the current desktop view");
+    }
     public void VerifyWindows(){
+        VerifyLocalPicker();
+        VerifyPersistent();
         VerifyWeeklyQuota();
         VerifyTrend();
         var c=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));

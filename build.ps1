@@ -7,12 +7,12 @@ $fx=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $cc=Join-Path $fx 'csc.exe'
 $flags=@('/nologo','/optimize+','/codepage:65001','/platform:x64','/r:System.Web.Extensions.dll','/r:System.Drawing.dll','/r:System.Windows.Forms.dll','/r:System.Xaml.dll')
 foreach($ref in @('WindowsBase','PresentationCore','PresentationFramework')) { $flags+="/r:$fx\WPF\$ref.dll" }
-$files=@('Metrics.cs','HoverState.cs','Routes.cs','Week.cs')
-if ($Test -or $Preview) { $files+=@('Checks.cs','InteractionChecks.cs') }
+$files=@('Metrics.cs','HoverState.cs','Routes.cs','Week.cs','Routing.cs')
+if ($Test -or $Preview) { $files+=@('Checks.cs','InteractionChecks.cs','RouteFixtures.cs','RoutingChecks.cs') }
 if ($TestDock) { $flags+='/define:DOCKTEST'; $files=@('Dock.cs','DockTest.cs');$output='dock-checks.exe' }
 elseif ($Test) { $flags+='/define:CHECK'; $output='checks.exe' }
 else {
-    $files+=@('Design.cs','Cards.cs','Dock.cs','Flyouts.cs','QuotaTrend.cs')
+    $files+=@('Design.cs','Cards.cs','Dock.cs','Flyouts.cs','QuotaTrend.cs','RoutingPanel.cs')
     if($Preview) { $flags+='/define:PREVIEW'; $files+='Preview.cs'; $output='preview.exe' }
     elseif($TestWindows) {
         $files+=@('CodexStartup.cs','ModelTracker.cs','InlineControl.cs','InlineSurface.cs')
@@ -27,6 +27,7 @@ else {
     }
 }
 if($files -contains 'ModelTracker.cs'){
+    $files+='RouteNotice.cs'
     $flags+=@("/r:$fx\WPF\UIAutomationClient.dll","/r:$fx\WPF\UIAutomationTypes.dll")
 }
 $files=@($files | ForEach-Object { Join-Path $PSScriptRoot $_ })

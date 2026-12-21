@@ -16,7 +16,7 @@ using Forms=System.Windows.Forms;
 using D=System.Drawing;
 [assembly: AssemblyTitle("Codex Pulse")]
 [assembly: AssemblyDescription("Local usage dashboard for Codex")]
-[assembly: AssemblyVersion("2.8.3.0")]
+[assembly: AssemblyVersion("2.9.1.0")]
 namespace Pulse {
 internal partial class Companion {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -59,7 +59,7 @@ internal partial class Companion {
     string pendingAnchor,savedAnchor;
     long saveAfter,hostBirth;
     IntPtr cacheHost;
-    bool hadSelector,inSettings;
+    bool hadSelector,inSettings,inDraft;
     // Remember geometry only within one desktop process and HWND. A prompt
     // can temporarily replace the model selector during an upgrade.
     void RestoreAnchor(){
@@ -277,7 +277,7 @@ internal partial class Companion {
             if(!open&&win.Content!=ui.Mini)win.Content=ui.Mini;
         }
         if((open||!ui.Follow)&&!win.Topmost)win.Topmost=true;
-        if(tracker!=null&&(!ui.Follow||!anchored))tracker.Follow(IntPtr.Zero,0,1,false,false);
+        if(tracker!=null&&(!anchored||inSettings))tracker.Follow(IntPtr.Zero,0,1,false,false);
         D.Rectangle screen=(anchored?Forms.Screen.FromHandle(host):Forms.Screen.FromHandle(hwnd)).WorkingArea;
         if(anchored){
             if(DwmGetWindowAttribute(host,9,out r,16)!=0)GetWindowRect(host,out r);
@@ -285,6 +285,7 @@ internal partial class Companion {
         }
         if(!anchored||r.Width<150||r.Height<180){r.Left=screen.Left;r.Top=screen.Top;r.Right=screen.Right;r.Bottom=screen.Bottom;}
         dpi=Math.Max(1,GetDpiForWindow(anchored?host:hwnd)/96.0);
+        if(tracker!=null&&!ui.Follow&&anchored&&!inSettings)tracker.Follow(host,hostPid,dpi,false,GetForegroundWindow()==host);
         double gap=10*dpi;
         if(!open||ui.Follow){
             if(anchored&&ui.Follow&&!inSettings){
@@ -386,12 +387,14 @@ internal partial class Companion {
             filter.Clear();return;
         }
         Locate(fg);
+        if(notice!=null&&notice.IsVisible&&(fg!=host||previous!=host||inSettings||open||timer.ElapsedMilliseconds>=hideNoticeAt))notice.Hide();
         if(launchedWithCodex){
             if(host!=IntPtr.Zero)exitAfter=DateTime.UtcNow.AddSeconds(12);
             else if(!open&&DateTime.UtcNow>exitAfter){Quit();return;}
         }
         if(previous!=host||previousProcess!=hostPid){
-            selectionRevision++;activePool=null;appliedRoute=null;inSettings=false;
+            pickerHistory.Reset();
+            selectionRevision++;activePool=null;appliedRoute=null;inSettings=inDraft=false;
             ClearHover();probe.Reset();filter.Clear();lastAutomation=null;nextAlign=DateTime.MinValue;
             if(host==IntPtr.Zero){ResetAnchor();if(inline!=null)inline.Clear();}
             nextPoll=DateTime.MinValue;dirty=true;
@@ -429,8 +432,12 @@ internal partial class Companion {
         if(reading){dirty=true;return;}
         reading=true;string route=null,previousRoute=appliedRoute;bool force=dirty,all=reload;dirty=reload=false;
         int revision=selectionRevision;ConversationPool pool=null;
-        bool settings=inSettings;
+        bool settings=inSettings,draft=inDraft;
         int process=hostPid;IntPtr window=host;
+        var sample=tracker==null||settings||standalone?null:tracker.Selection(window);
+        var choice=sample==null?ModelChoice.Empty:sample.Choice;
+        if((inDraft||!string.IsNullOrEmpty(previousRoute))&&sample!=null)pickerHistory.Add(sample);
+        if(ui.V!=null&&!ui.V.Manual&&!ui.V.Picker.Same(choice))force=true;
         try{
             long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds()/60;
             View v=await Task.Run(delegate(){
@@ -439,7 +446,8 @@ internal partial class Companion {
                 routes.ForgetClosed(h=>IsWindow(new IntPtr(h))&&Pid(new IntPtr(h))==process);
                 route=routes.Read(process,window.ToInt64());
                 settings=routes.InSettings(window.ToInt64());
-                bool moved=route!=previousRoute;
+                draft=routes.InDraft(window.ToInt64());
+                bool moved=route!=previousRoute||draft!=inDraft;
                 if(!force&&!all&&!moved&&DateTime.UtcNow<nextData)return null;
                 nextData=DateTime.UtcNow.AddMilliseconds(1500);
                 if(all)data=new Catalog(data.Home);
@@ -447,17 +455,32 @@ internal partial class Companion {
                 // The first catalog scan can outlast a navigation.
                 route=routes.Read(process,window.ToInt64());
                 settings=routes.InSettings(window.ToInt64());
+                draft=routes.InDraft(window.ToInt64());
                 pool=route==null?localPool:routes.Pool(window.ToInt64());
-                return changed||force||all||route!=previousRoute||now!=minute?data.ForPanel(pool,DateTime.Now,route):null;
+                return changed||force||all||route!=previousRoute||draft!=inDraft||now!=minute?data.ForPanel(pool,DateTime.Now,route):null;
             });
             if(shutdown)return;
             if(revision!=selectionRevision||process!=hostPid||window!=host){dirty=true;return;}
             SettingsPage(settings);
             if(v!=null){
-                if(route!=appliedRoute||activePool!=pool){ClearHover();filter.Clear();nextAlign=DateTime.MinValue;}
-                activePool=pool;appliedRoute=route;
+                bool navigation=route!=appliedRoute||activePool!=pool||draft!=inDraft;
+                if(navigation){
+                    ClearHover();filter.Clear();nextAlign=DateTime.MinValue;
+                    // Only a confirmed new-chat composer can carry a sample
+                    // across the transition to a newly allocated thread ID.
+                    bool first=inDraft&&activePool!=null&&activePool==pool&&!string.IsNullOrEmpty(route);
+                    pickerHistory.Navigate(first);
+                    if(notice!=null&&notice.IsVisible)notice.Hide();
+                }
+                activePool=pool;appliedRoute=route;inDraft=draft;
                 if(pool!=null&&v.Current!=null&&!v.Manual)pool.Pin(route,"");
-                minute=now;ui.Render(v);Position();
+                if(!settings&&!v.Manual){
+                    if(!navigation)v.Picker=choice;
+                    if(v.Current!=null&&v.Current.Id==route)
+                        v.Before=pickerHistory.Before(window.ToInt64()+"|"+route,v.Current.Route.Started,v.Current.Turns==1);
+                }
+                v.Guard=guard.Choice;v.GuardSince=guard.Since;
+                minute=now;ui.Render(v);Position();CheckNotice(v);
             }
         }catch{
             if(!shutdown){dirty=true;if(ui.V==null)ui.Render(new View{Errors=1});}
@@ -470,11 +493,12 @@ internal partial class Companion {
         if(shutdown)return;
         shutdown=true;if(foregroundHook!=IntPtr.Zero)UnhookWinEvent(foregroundHook);
         if(tracker!=null)tracker.Dispose();heart.Stop();ClearHover();if(inline!=null)inline.Dispose();
-        if(fly!=null)fly.Close();menu.Dispose();win.Close();Application.Current.Shutdown();
+        if(fly!=null)fly.Close();if(notice!=null)notice.Close();menu.Dispose();win.Close();Application.Current.Shutdown();
     }
     void BuildMenu(){
         menu=new Forms.ContextMenuStrip();menu.Font=new D.Font("Microsoft YaHei UI",9);
         menu.Items.Add("展开 Codex Pulse",null,(s,e)=>OpenDashboard());
+        menu.Items.Add("模型路由与子代理",null,(s,e)=>{SetOpen(true,true);ui.Go(7);});
         menu.Items.Add("收起为状态条",null,(s,e)=>SetOpen(false,false));
         menu.Items.Add("跟随当前对话",null,(s,e)=>ui.Select(""));
         menu.Items.Add(new Forms.ToolStripSeparator());
@@ -487,6 +511,7 @@ internal partial class Companion {
         menu.Opened+=(s,e)=>{menuUp=true;ClearHover();};menu.Closed+=(s,e)=>menuUp=false;
     }
     void Bind(){
+        ui.SetGuard=ChangeGuard;
         ui.Exit=Quit;ui.Collapse=()=>SetOpen(false,false);
         ui.TogglePin=()=>{ui.Pinned=!ui.Pinned;Save();ui.Render(ui.V);};
         ui.SwitchMode=()=>{ui.Bottom=!ui.Bottom;ResetLocation();};
@@ -520,7 +545,7 @@ internal partial class Companion {
         wake=signal;
         string home=Environment.GetEnvironmentVariable("CODEX_HOME");
         if(string.IsNullOrEmpty(home)||!Directory.Exists(home))home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
-        data=new Catalog(home);contextOption=new ContextOption(home);ui=new Dashboard();LoadSettings();ui.Render(null);
+        data=new Catalog(home);contextOption=new ContextOption(home);ui=new Dashboard();LoadSettings();LoadGuard();ui.Render(null);
         win=new Window{Title=AppName,WindowStyle=WindowStyle.None,ShowInTaskbar=false,AllowsTransparency=true,Background=Brushes.Transparent,
             ResizeMode=ResizeMode.NoResize,ShowActivated=false,Topmost=!ui.Follow,Width=356,Height=500,SizeToContent=SizeToContent.Manual,WindowStartupLocation=WindowStartupLocation.Manual};
         hwnd=new WindowInteropHelper(win).EnsureHandle();

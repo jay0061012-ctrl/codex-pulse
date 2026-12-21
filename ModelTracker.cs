@@ -20,7 +20,7 @@ internal sealed class ComposerPresence {
     }
 }
 // Read the selector's actual button, even behind the IME or another window.
-// No automation actions, message text or names are needed for positioning.
+// For route checks read only this button's label, never the editor value.
 internal sealed class ModelTracker : IDisposable {
     sealed class Target {
         internal IntPtr Handle;
@@ -32,6 +32,7 @@ internal sealed class ModelTracker : IDisposable {
     sealed class Fix {
         internal Target For;
         internal Dock Geometry;
+        internal PickerHistory.Reading Selection;
         internal long At;
     }
     readonly AutoResetEvent changed=new AutoResetEvent(false);
@@ -70,6 +71,10 @@ internal sealed class ModelTracker : IDisposable {
     }
     internal bool HasComposer {
         get{var t=target;return t!=null&&t.Composer.Visible;}
+    }
+    internal PickerHistory.Reading Selection(IntPtr window){
+        var f=latest;
+        return f!=null&&f.For==target&&f.For.Handle==window&&clock.ElapsedMilliseconds-f.At<600?f.Selection:null;
     }
     public void Dispose(){stopped=true;changed.Set();}
     void Forget(){button=body=access=null;priorBounds=Rect.Empty;checkRow=0;}
@@ -169,7 +174,10 @@ internal sealed class ModelTracker : IDisposable {
                     // An animation can advance between the row and selector reads.
                     if(moved&&model!=button.Current.BoundingRectangle)continue;
                     priorBounds=model;checkRow=now+150;
-                    latest=new Fix{For=t,Geometry=geometry,At=now};
+                    ModelChoice selected=ModelChoice.Empty;
+                    try{selected=ModelChoice.ParsePicker(button.Current.Name);}catch(ElementNotAvailableException){}
+                    var sample=new PickerHistory.Reading{At=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),Choice=selected};
+                    latest=new Fix{For=t,Geometry=geometry,At=now,Selection=sample};
                     if(t.Composer.Observe(true,0,now)||moved||previous.Geometry.Left!=geometry.Left||previous.Geometry.ComposerRight!=geometry.ComposerRight||
                        now-previous.At>=450){
                         fastUntil=now+360;

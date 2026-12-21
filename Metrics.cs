@@ -66,7 +66,7 @@ internal class Limits {
         }
     }
 }
-internal class Log {
+internal partial class Log {
     public string FilePath, Id="", Account="", Model="", Title="", Effort="";
     public bool Archived,Child,Cli,Running;
     public long Offset,At,Context,Window,Started,Elapsed,FinishedOutput;
@@ -89,6 +89,7 @@ internal class Log {
         result.Sum=Sum.Copy();result.Last=Last.Copy();result.Samples=new List<Sample>(Samples);
         result.Ttft=new List<long>(Ttft);
         result.Weekly=null;
+        result.Route=Route.Copy();result.Dispatches=null;
         return result;
     }
     // A turn reports its capacity before its model. Don't combine a new
@@ -104,7 +105,14 @@ internal class Log {
     public void Line(string s) {
         int p=s.IndexOf("\"payload\"",StringComparison.Ordinal); if(p<0)return;
         string kind=Json.Field(s,"type");
-        if(kind=="response_item"||kind=="world_state")return;
+        if(kind=="world_state")return;
+        if(kind=="response_item"){
+            if(Running&&Json.Field(s,"type",p)=="configuration_update"){
+                string effort=Json.Parse(s).Obj("payload").Obj("reasoning").S("effort");
+                if(effort!=""){Route.Update=ModelChoice.FromRequest("",effort);Effort=Route.Config.Effort;}
+            }
+            return;
+        }
         string type=kind=="event_msg"?Json.Field(s,"type",p):kind;
         if(type=="session_meta"){
             // Spawned logs may contain another copied session_meta from their parent.
@@ -112,28 +120,51 @@ internal class Log {
             Account=Json.Account(s);Id=Json.Field(s,"id",p);
             string source=Json.Field(s,"source",p),sub=Json.Field(s,"thread_source",p);
             Child=(sub!=""&&sub!="user"&&sub!="agent_created_thread")||s.IndexOf("\"subagent\":",StringComparison.Ordinal)>=0;
+            if(Child){
+                ParentId=Json.Field(s,"parent_thread_id",p);AgentPath=Json.Field(s,"agent_path",p);
+                HistoryLines=Json.Num(s,"subagent_history_start_ordinal",p);
+            }
             Cli=source=="exec"||source=="cli"; return;
         }
-        if(type=="turn_context"){Identify(Json.Field(s,"model",p));Effort=Json.Field(s,"effort",p);return;}
+        if(type=="turn_context"){
+            if(!Belongs(Json.Field(s,"turn_id",p)))return;
+            var choice=new ModelChoice(Json.Field(s,"model",p),Json.Field(s,"effort",p));
+            Route.Configure(choice,true);Identify(choice.Model);Effort=Route.Config.Effort;return;
+        }
         if(type=="thread_settings_applied"){
-            int start=s.IndexOf("\"thread_settings\"",p,StringComparison.Ordinal);
-            if(start>0&&Json.Field(s,"thread_id",p)==Id)Identify(Json.Field(s,"model",start));
+            ApplySettings(Json.Parse(s).Obj("payload"));return;
+        }
+        if(type=="model_reroute"||type=="model_rerouted"){
+            var ev=Json.Parse(s).Obj("payload");
+            if(!Belongs(ev.S("turn_id"))||ev.S("thread_id")!=""&&ev.S("thread_id")!=Id)return;
+            Route.Redirected=true;
+            Route.From=new ModelChoice(ev.S("from_model"),"");
+            Route.To=new ModelChoice(ev.S("to_model"),"");
             return;
         }
         if(type!="task_started"&&type!="task_complete"&&type!="turn_aborted"&&type!="item_completed"&&type!="token_usage_record"&&type!="token_count"&&type!="compacted")return;
         DateTimeOffset stamp;
         if(!DateTimeOffset.TryParse(Json.Field(s,"timestamp"),CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out stamp))return;
-        long at=stamp.ToUnixTimeMilliseconds();At=Math.Max(at,At);
+        if((type=="turn_aborted"||type=="task_complete")&&!Belongs(Json.Field(s,"turn_id",p)))return;
+        long at=stamp.ToUnixTimeMilliseconds();
+        Map data=null;
+        if(type=="token_usage_record"){
+            data=Json.Parse(s).Obj("payload");
+            if(data.S("thread_id")!=""&&data.S("thread_id")!=Id)return;
+        }
+        At=Math.Max(at,At);
         if(type=="task_started") {
+            BeginRoute(s,p,at);Effort=Route.Applied.Effort;
             Turns++;Running=true;Started=boundary=at;modelStart=turnOutput=0;
             startedWindow=Json.Num(s,"model_context_window",p);
+            if(Route.Applied.Model!="")Identify(Route.Applied.Model);
             if(Model==""&&startedWindow>0)Window=startedWindow;
             return;
         }
-        if(type=="turn_aborted"){Running=false;return;}
+        if(type=="turn_aborted"){Running=false;EndState="已中断";return;}
         if(type=="compacted"){if(kind=="compacted")Compressions++;Context=0;Last=new Tokens();modelStart=0;boundary=at;return;}
         if(type=="task_complete"){
-            Running=false;long duration=Json.Num(s,"duration_ms",p),ttft=Json.Num(s,"time_to_first_token_ms",p);
+            Running=false;EndState="已完成";long duration=Json.Num(s,"duration_ms",p),ttft=Json.Num(s,"time_to_first_token_ms",p);
             if(ttft>0)Ttft.Add(ttft);
             if(duration>0&&turnOutput>0){Elapsed+=duration;FinishedOutput+=turnOutput;}
             Completed++;return;
@@ -141,6 +172,7 @@ internal class Log {
         if(type=="item_completed"){
             int pos=s.IndexOf("\"item\"",p,StringComparison.Ordinal);if(pos<0)return;
             string item=Json.Field(s,"type",pos);
+            if(item=="SubAgentActivity"){Activity(Json.Parse(s).Obj("payload"),at);return;}
             if(item=="UserMessage"){Users++;return;}
             if(item=="Reasoning"||item=="AgentMessage"){
                 if(item=="AgentMessage")Replies++;else Thinking++;
@@ -151,12 +183,19 @@ internal class Log {
             else if(item=="Extension"||item.EndsWith("Call")||item=="WebSearch"||item=="ImageGeneration"||item=="ImageView"){Other++;boundary=at;}
             return;
         }
-        Map data=Json.Parse(s).Obj("payload");
+        if(data==null)data=Json.Parse(s).Obj("payload");
         if(type=="token_usage_record"){
             if(data.Obj("usage")==null)return;
             if(!records&&Samples.Count>0) { Samples.Clear();Sum=new Tokens();GenOutput=GenSeconds=turnOutput=0;seen.Clear(); }
-            records=true;Identify(data.S("model"));
-            Add(new Tokens(data.Obj("usage")),data.S("response_id"),at);
+            records=true;
+            string id=data.S("response_id");
+            if(id!=""&&seen.Contains(id))return;
+            bool current=Belongs(data.S("turn_id"));
+            if(current){
+                Route.Response(data.S("model"),at);
+                Identify(data.S("model"));
+            }
+            Add(new Tokens(data.Obj("usage")),id,at,current);
         }else{
             Map q=data.Obj("rate_limits"),info=data.Obj("info");
             if(q!=null&&(q.S("limit_id")=="codex"||q.S("limit_id")=="")){
@@ -175,14 +214,16 @@ internal class Log {
             if(modelStart==0)boundary=at;
         }
     }
-    void Add(Tokens t,string id,long at) {
+    void Add(Tokens t,string id,long at,bool current=true) {
         if(id=="")id=Id+":"+at;
         if(!seen.Add(id))return;
         long from=modelStart>0?modelStart:boundary;
         double sec=from>0&&(at-from)>=150&&from>=lastEvent?(at-from)/1000.0:0;
-        if(t.Output==0)sec=0;
+        if(t.Output==0||!current)sec=0;
         Sample v=new Sample{At=at,T=t,Id=id,Seconds=sec,Wait=modelStart==0};
-        Samples.Add(v);Sum.Add(t);Last=t;Context=t.Total;turnOutput+=t.Output;
+        Samples.Add(v);Sum.Add(t);
+        if(!current)return;
+        Last=t;Context=t.Total;turnOutput+=t.Output;
         if(sec>0){GenSeconds+=sec;GenOutput+=t.Output;}
         boundary=lastEvent=at;modelStart=0;
     }
@@ -198,13 +239,17 @@ internal class Log {
                     int len=(e<0?n:e)-i,copy=Math.Min(len,line.Length-have);
                     if(copy>0)Buffer.BlockCopy(buf,i,line,have,copy);have+=copy;
                     if(e<0)break;
-                    if(have>0) {
+                    // The fork boundary is a physical line ordinal, including
+                    // unparsed messages and tool outputs, even across polls.
+                    LineNumber++;
+                    if(have>0&&LineNumber>HistoryLines) {
                         try{
                             string prefix=Encoding.UTF8.GetString(line,0,Math.Min(170,have));
-                            if(prefix.Contains("\"session_meta\"")||prefix.Contains("\"turn_context\"")||prefix.Contains("\"event_msg\"")||prefix.Contains("\"token_usage_record\"")||prefix.Contains("\"compacted\"")){
+                            if(prefix.Contains("\"session_meta\"")||prefix.Contains("\"turn_context\"")||prefix.Contains("\"event_msg\"")||prefix.Contains("\"token_usage_record\"")||prefix.Contains("\"compacted\"")||prefix.Contains("\"configuration_update\"")){
                                 string data=have<=170?prefix:Encoding.UTF8.GetString(line,0,have);
-                                if(pos+e-Offset>have && (prefix.Contains("\"item_completed\"")||prefix.Contains("\"task_complete\""))){
-                                    long back=f.Position;int tail=(int)Math.Min(230,pos+e-Offset-have);
+                                bool meta=prefix.Contains("\"session_meta\"");
+                                if(pos+e-Offset>have && (meta||prefix.Contains("\"item_completed\"")||prefix.Contains("\"task_complete\""))){
+                                    long back=f.Position;int tail=(int)Math.Min(meta?2048:230,pos+e-Offset-have);
                                     f.Position=pos+e-tail;int k=f.Read(line,0,tail);f.Position=back;
                                     data+=Encoding.UTF8.GetString(line,0,k);
                                 }
@@ -220,7 +265,7 @@ internal class Log {
         }
     }
 }
-internal class View {
+internal partial class View {
     public Week Forecast;
     public Lazy<Dictionary<DateTime,List<double>>> QuotaTrend;
     public Log Current; public Limits Quota; public int Errors,Files;
@@ -301,6 +346,7 @@ internal class Catalog {
         HashSet<string> ids=new HashSet<string>();
         if(resolved==null)return v;
         v.Errors=resolved.Errors;
+        v.CollectAgents(resolved,logs.Values,new DateTimeOffset(now).ToUnixTimeMilliseconds());
         // Session charts always use this rollout's own de-duplicated
         // responses. Another window may report the same response ID.
         foreach(Sample s in resolved.Samples){

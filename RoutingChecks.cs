@@ -1,0 +1,150 @@
+using System;
+using System.Linq;
+using System.IO;
+
+namespace Pulse {
+internal static class RoutingChecks {
+    const string A="gpt-6.3-astra",B="gpt-6.2-sol";
+    static void Test(bool ok,string label){Checks.Check(ok,"routing "+label);}
+    static string Line(string kind,string body){
+        return "{\"timestamp\":\"2026-12-21T01:00:00.000Z\",\"type\":\""+kind+"\",\"payload\":{"+body+"}}\n";
+    }
+    static string Event(string type,string data){
+        return Line("event_msg","\"type\":\""+type+"\","+data);
+    }
+    static string Usage(string model,string id,string thread="one",string turn="t"){
+        return Line("token_usage_record","\"thread_id\":\""+thread+"\",\"turn_id\":\""+turn+"\",\"response_id\":\""+id+"\",\"model\":\""+model+"\",\"usage\":{\"output_tokens\":12}");
+    }
+    static void Turns(){
+        var l=new Log{Id="one"};
+        string set=Event("thread_settings_applied","\"thread_id\":\"one\",\"thread_settings\":{\"model\":\""+A+"\",\"reasoning_effort\":\"max\"}");
+        string start=Event("task_started","\"turn_id\":\"t\"");
+        string ctx=Line("turn_context","\"turn_id\":\"t\",\"model\":\""+A+"\",\"effort\":\"max\"");
+        Func<RouteCheck> check=()=>new RouteCheck(l.Route,ModelChoice.Empty);
+        l.Line(set);l.Line(start);l.Line(ctx);
+        Test(!check().Alert&&!check().Verified&&l.Route.Applied.Model==A,"pending settings before start");
+        l.Line(Usage(A,"r"));var copy=l.Snapshot();l.Line(Usage(B,"r"));
+        l.Line(Usage(B,"q","other"));l.Line(Usage(B,"r2","one","old"));
+        l.Line(ctx.Replace("\"t\"","\"old\"").Replace(A,B));
+        l.Line(Event("turn_aborted","\"turn_id\":\"old\""));
+        Test(l.Running&&check().Verified&&l.Model==A&&l.Route.Responses==1,"foreign, late and duplicate records");
+        l.Line(Usage(B,"new"));l.Line(Usage(A,"restored"));
+        Test(check().Alert&&check().ModelDifference.Model==B&&l.Route.Reply.Model==A&&copy.Route.Responses==1,"A to B to A / independent snapshot");
+        l.Line(start.Replace("\"t\"","\"t2\""));
+        Test(!check().Alert&&!check().Verified&&l.Route.Responses==0&&l.PreviousIssue.OtherReply.Model==B,"new turn and previous mismatch");
+        l.Line(ctx.Replace("\"t\"","\"t2\"").Replace(A,B));l.Line(set);
+        Test(check().Alert&&check().Target.Model==A&&check().ModelDifference.Model==B,"applied differs from context");
+        l.Line(start);l.Line(ctx);
+        l.Line(Line("response_item","\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"high\"}"));
+        Test(check().Alert&&check().EffortDifference.Known,"configuration changed");
+        l.Line(start);l.Line(ctx);l.Line(Usage("","missing"));
+        Test(!check().Verified&&!check().Alert,"unreported model");
+        l.Line(Event("model_reroute","\"turn_id\":\"t\",\"from_model\":\""+A+"\",\"to_model\":\""+B+"\""));
+        Test(check().Alert&&l.Route.Redirected&&l.Route.To.Model==B,"reroute event");
+        l.Line(Event("turn_aborted","\"turn_id\":\"t\""));
+        Test(!l.Running&&l.EndState=="已中断","aborted");
+        Console.WriteLine("PASS | model / effort disagreements, redirects, duplicate, late and incomplete evidence, round reset");
+    }
+    static void Persistent(){
+        var local=new ModelChoice(A,"persistent");
+        var picker=ModelChoice.ParsePicker("GPT-6.3 Astra · Persistent");
+        var root=new Log{Id="parent"};
+        root.Line(Event("task_started","\"turn_id\":\"one\""));
+        root.Line(Line("turn_context","\"turn_id\":\"one\",\"model\":\""+A+"\",\"effort\":\"persistent\""));
+        root.Line(Event("thread_settings_applied","\"thread_id\":\"parent\",\"thread_settings\":{\"model\":\""+A+"\",\"reasoning_effort\":\"persistent\"}"));
+        root.Line(Line("response_item","\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"disabled\"}"));
+        root.Line(Usage(A,"main","parent","one"));
+        root.Line(Event("item_completed","\"thread_id\":\"parent\",\"turn_id\":\"one\",\"item\":{\"type\":\"SubAgentActivity\",\"kind\":\"started\",\"model\":\""+A+"\",\"reasoning_effort\":\"disabled\",\"agent_thread_id\":\"worker\"}"));
+        var dispatch=root.Dispatches["worker"].Expected;
+        Test(dispatch.PersistentAlias&&dispatch.Same(local)&&root.Route.Update.PersistentAlias&&picker.Same(local),"API alias sources");
+        var v=new View{Current=root,Picker=picker,Before=picker,Guard=local};
+        Test(v.MainRoute.Verified&&!v.Alert,"Persistent picker, pinned value and update agree");
+        var child=new TurnRoute{Context=local,Applied=local};
+        child.Response(A,2);
+        Test(new RouteCheck(child,dispatch).Verified,"Persistent from parent even without update");
+        child.Update=ModelChoice.FromRequest("","disabled");
+        Test(new RouteCheck(child,dispatch).Verified,"Persistent child with update");
+        child.Response(B,3);
+        var changed=new RouteCheck(child,dispatch);
+        Test(changed.Alert&&changed.ModelDifference.Model==B&&!changed.EffortDifference.Known,"model change still reported");
+        foreach(var effort in new[]{"max","high","none","low","ultra"}){
+            var other=new ModelChoice(A,effort);
+            Test(new RouteCheck(new TurnRoute{Context=other},dispatch).EffortDifference.Known,"real child change "+effort);
+            Test(new RouteCheck(root.Route,other).EffortDifference.Known,"real pin change "+effort);
+        }
+        Test(!new ModelChoice(A,"disabled").Same(local)&&!new ModelChoice(A,"").Same(local),"no blanket normalization of local or missing values");
+        root.Line(Event("task_started","\"turn_id\":\"two\""));
+        Test(root.PreviousIssue==null,"no false historical difference");
+        Console.WriteLine("PASS | Persistent request alias, picker, guard, parent, child, missing update and real mismatches");
+    }
+    static void Picker(string home){
+        var a=ModelChoice.ParsePicker("GPT-6.3 Astra \u00a0 Max");
+        var b=ModelChoice.ParsePicker("GPT-6.2 Sol · Extra high");
+        Test(a.Model==A&&a.Effort=="max"&&b.Model==B&&b.Effort=="xhigh","selector normalization");
+        Test(!ModelChoice.ParsePicker("Choose model").Known&&!ModelChoice.ParsePicker("GPT-6.2 Sol · unknown").Known,"unknown labels");
+        var history=new PickerHistory();
+        history.Add(new PickerHistory.Reading{At=1000,Choice=a});history.Add(new PickerHistory.Reading{At=1400,Choice=b});
+        Test(history.Before("a",1320)==a&&history.Before("a",1320)==a&&!history.Before("b",1000).Known,"picker frozen before start");
+        Test(!history.Before("b",4410).Known,"expired picker");
+        history.Reset();Test(!history.Before("b",1500).Known&&history.Before("a",1320)==a,"navigation");
+        history.Add(new PickerHistory.Reading{At=2800,Choice=b});history.Navigate(true);
+        Test(history.Before("new",2900,true)==b&&!history.Before("old",2900,false).Known,"new chat only");
+        history.Navigate(false);Test(!history.Before("another",3000,true).Known,"no draft leakage");
+        var guard=new RouteGuard();string path=Path.Combine(home,"route-guard.txt");
+        guard.Save(path,b,1350);guard=new RouteGuard();guard.Load(path);
+        var v=new View{Current=new Log{Route=new TurnRoute{Started=1300,Context=a,Reply=a}},Guard=guard.Choice,GuardSince=guard.Since,Picker=a};
+        Test(v.PickerAlert&&v.Alert&&v.MainRoute.Verified,"preflight vs previous round");
+        v.Current.Route.Started=1400;v.Picker=b;
+        Test(!v.PickerAlert&&v.Alert&&v.MainRoute.Alert,"pin on new round");
+        v.Guard=ModelChoice.Empty;v.Before=b;
+        Test(v.MainRoute.Alert,"pre-send sample mismatch");
+        guard.Save(path,ModelChoice.Empty,1500);Test(!File.Exists(path)&&!guard.Choice.Known,"disable guard");
+        Console.WriteLine("PASS | picker, pre-send snapshots, persistent guard and scope");
+    }
+    internal static View Fixture(string home,int count){
+        string id=RouteFixtures.Build(home,count);
+        var db=new Catalog(home);db.Refresh();
+        return db.Read("",DateTime.Now,id);
+    }
+    internal static void Run(){
+        Turns();Persistent();
+        var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-routing-"+Guid.NewGuid().ToString("N")));
+        try{
+            Picker(dir.FullName);
+            var v=Fixture(dir.FullName,128);
+            Test(v.MainRoute.Verified&&v.MainRoute.Turn.Responses==2&&v.Current.Sum.Total==240,"main isolated");
+            Test(v.Agents.Count==128&&v.Agents.All(x=>x.Current)&&v.Agents.Count(x=>x.Running)==1&&v.Agents.Count(x=>x.Check.Alert)==1,"128 children");
+            var good=v.Agents.Single(x=>x.Name=="review");var bad=v.Agents.First();
+            Test(good.Check.Verified&&good.Check.Turn.Responses==1&&good.Check.Turn.Config.Effort=="low"&&good.State=="已完成","forked history / child model independent");
+            Test(bad.Name=="build"&&bad.Check.ModelDifference.Model==B&&bad.Check.EffortDifference.Effort=="high"&&bad.Running&&v.Alert,"per-agent check");
+            var waiting=v.Agents.Single(x=>x.Name=="verify");
+            Test(!waiting.Running&&waiting.State=="已派发"&&!waiting.Check.Verified&&!waiting.Check.Alert&&!waiting.Check.Turn.Reply.Known&&waiting.Dispatch.Effort=="medium","missing rollout");
+            Test(v.Choices.Count==1&&v.AccountToday.Total==240+127*120,"account totals");
+            var old=new Log{Id="r",Account="a",Route=new TurnRoute{Id="z"}};
+            var child=new Log{Id="c",ParentId="r",Child=true,Account="a",Running=true,At=10,Route=new TurnRoute{Root="z"}};
+            var nested=new Log{Id="nested",ParentId="c",Child=true,Account="a",Route=new TurnRoute{Root="z"},EndState="已中断"};
+            var foreign=new Log{Id="x",ParentId="r",Child=true,Account="b"};
+            var view=new View();view.CollectAgents(old,new[]{old,child,nested,foreign},1000000);
+            Test(view.Agents.Count==2&&view.Agents.Any(x=>x.Depth==2&&x.State=="已中断")&&view.Agents.Any(x=>x.Id=="c"&&x.State=="状态未明"),"nested / stale / account isolation");
+            Console.WriteLine("PASS | 128 agents, copy boundary, fork/parent, missing file, account isolation and stale status");
+        }finally{
+            if(dir.Parent.FullName.TrimEnd('\\')==Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\')&&dir.Name.StartsWith("pulse-routing-",StringComparison.Ordinal))dir.Delete(true);
+        }
+    }
+    internal static void Live(Catalog data){
+        string id=Environment.GetEnvironmentVariable("CODEX_THREAD_ID");
+        var v=data.Read("",DateTime.Now,id);
+        if(v.Current!=null){
+            var t=v.Current.Route;
+            Console.WriteLine("Local session | configured {0}/{1} usage {2} x{3}, issues {4}, agents {5}, current {6}",t.Config.Model,t.Config.Effort,t.Reply.Model,t.Responses,v.Alert,v.Agents.Count,v.Agents.Count(x=>x.Current));
+            foreach(var a in v.Agents.Take(4))Console.WriteLine("Agent | dispatched {0}/{1}, turn {2}/{3}, reply {4}, {5}, {6}",a.Dispatch.Model,a.Dispatch.Effort,a.Check.Turn.Config.Model,a.Check.Turn.Config.Effort,a.Check.Turn.Reply.Model,a.State,a.Check.Status);
+        }
+        var snap=data.Read("",DateTime.Now);
+        foreach(var chat in snap.Choices.Select(x=>data.Read("",DateTime.Now,x.Id)).OrderByDescending(x=>x.Agents.Count).Take(3)){
+            Console.WriteLine("Local replay | agents {0}, response evidence {1}, alerts {2}, active {3}",chat.Agents.Count,chat.Agents.Count(x=>x.Check.Turn.Reply.Known),chat.Agents.Count(x=>x.Check.Alert),chat.Agents.Count(x=>x.Running));
+            foreach(var g in chat.Agents.Where(x=>x.Check.Alert).GroupBy(x=>string.Join(" ",x.Dispatch.Model,x.Dispatch.Effort,"|",x.Check.Turn.Applied.Model,x.Check.Turn.Applied.Effort,"|",x.Check.Turn.Config.Model,x.Check.Turn.Config.Effort,"|",x.Check.Turn.Reply.Model,"|",x.Check.Turn.Prior.Model,x.Check.Turn.Prior.Effort,"|",x.Check.Status)).Take(5))
+                Console.WriteLine("  dispatch / settings / turn / response / previous  {0} x{1}",g.Key,g.Count());
+        }
+    }
+}
+}

@@ -80,8 +80,8 @@ class Checks {
                 File.AppendAllText(f,i%2==0?na:nb);var l=read(501).Current;
                 Check(i%2==0?l.Id==a&&l.Model=="gpt-6.3-astra"&&l.Window==258400&&l.Context==120:l.Id==b&&l.Model=="gpt-6.2-sol"&&l.Window==475000&&l.Context==290,"navigation replay");
             }
-            File.AppendAllText(f,Nav(1,"/local/client-new-thread:pending"));Check(read(501).Current==null,"new conversation");
-            File.AppendAllText(f,Nav(1,"/local/"+Guid.NewGuid().ToString()));Check(read(501).Current==null,"unmatched id");
+            File.AppendAllText(f,Nav(1,"/local/client-new-thread:pending"));Check(read(501).Current==null&&routes.InDraft(501),"new conversation");
+            File.AppendAllText(f,Nav(1,"/local/"+Guid.NewGuid().ToString()));Check(read(501).Current==null&&!routes.InDraft(501),"unmatched id");
             File.AppendAllText(f,nb);Check(read(501).Current.Id==b,"recovery");
             Check(read(909).Current==null&&read(909).Current==null,"second HWND awaiting its own route");
             File.AppendAllText(f,Nav(2,"/local/"+a)+"info rendererWindowFocused=true rendererWindowId=2\n");
@@ -239,11 +239,11 @@ class Checks {
     }
 #if CHECK
     static void Main(){
-        Tests();LogLocations();Navigation();InteractionChecks.Run();ForecastTests();TrendTests();
+        Tests();LogLocations();Navigation();InteractionChecks.Run();ForecastTests();TrendTests();RoutingChecks.Run();
         var sw=Stopwatch.StartNew();var catalog=new Catalog(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex"));
         catalog.Refresh();Report(catalog.Read("",DateTime.Now));Console.WriteLine("first scan ms "+sw.ElapsedMilliseconds);
         sw.Restart();for(int i=0;i<10;i++)catalog.Refresh();Console.WriteLine("poll ms "+sw.Elapsed.TotalMilliseconds/10);
-        Live(catalog);
+        Live(catalog);RoutingChecks.Live(catalog);
     }
 #endif
 }

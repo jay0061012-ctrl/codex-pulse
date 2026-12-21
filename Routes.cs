@@ -45,6 +45,7 @@ internal class DesktopRoutes {
     // A settings route and a new chat both have no thread id. Track the
     // page separately, per Electron window, without storing its query string.
     readonly HashSet<int> settings=new HashSet<int>();
+    readonly HashSet<int> drafts=new HashSet<int>();
     readonly Dictionary<int,ConversationPool> pools=new Dictionary<int,ConversationPool>();
     readonly Dictionary<long,int> bindings=new Dictionary<long,int>();
     readonly byte[] buffer=new byte[65536];
@@ -59,7 +60,7 @@ internal class DesktopRoutes {
         };
     }
     void Reset(int processId) {
-        pid=processId;focused=lastNav=0;windows.Clear();bindings.Clear();pools.Clear();settings.Clear();
+        pid=processId;focused=lastNav=0;windows.Clear();bindings.Clear();pools.Clear();settings.Clear();drafts.Clear();
         offsets.Clear();groups=new string[0][];discover=launched=DateTime.MinValue;
         if(pid>0)try{using(var p=Process.GetProcessById(pid))launched=p.StartTime.ToUniversalTime().AddSeconds(-3);}catch{}
     }
@@ -78,6 +79,8 @@ internal class DesktopRoutes {
             string page=route.Split('?','#')[0];
             if(page=="/settings"||page.StartsWith("/settings/",StringComparison.Ordinal))settings.Add(window);
             else settings.Remove(window);
+            if(page=="/"||page.StartsWith("/local/client-new-thread:",StringComparison.Ordinal))drafts.Add(window);
+            else drafts.Remove(window);
             Guid id;
             string thread=route.StartsWith("/local/",StringComparison.Ordinal)&&
                 Guid.TryParseExact(route.Substring(7).Split('?','#','/')[0],"D",out id)?id.ToString("D"):"";
@@ -161,13 +164,17 @@ internal class DesktopRoutes {
         int owner;
         return bindings.TryGetValue(hwnd,out owner)&&settings.Contains(owner);
     }
+    public bool InDraft(long hwnd){
+        int owner;
+        return bindings.TryGetValue(hwnd,out owner)&&drafts.Contains(owner);
+    }
     public ConversationPool Pool(long hwnd){
         int owner;ConversationPool pool;
         return bindings.TryGetValue(hwnd,out owner)&&pools.TryGetValue(owner,out pool)?pool:null;
     }
     public void ForgetClosed(Func<long,bool> isOpen){
         foreach(long h in bindings.Keys.Where(x=>!isOpen(x)).ToArray()){
-            settings.Remove(bindings[h]);pools.Remove(bindings[h]);windows.Remove(bindings[h]);bindings.Remove(h);
+            settings.Remove(bindings[h]);drafts.Remove(bindings[h]);pools.Remove(bindings[h]);windows.Remove(bindings[h]);bindings.Remove(h);
         }
     }
 }
