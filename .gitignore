@@ -11,3 +11,9 @@ last-model-position.txt
 route-guard.txt
 .env*
 .vs/
+*.obj
+*.res
+*.ilk
+*.lib
+*.exp
+*.dmp
