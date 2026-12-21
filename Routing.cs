@@ -6,10 +6,13 @@ using System.Text.RegularExpressions;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace Pulse {
-// This is a configuration. The per-response usage event supplies a model
-// name but does not attest to the amount of reasoning performed.
+internal enum RunMode { Unknown,Standard,Ultra,Persistent }
+
+// Codex uses one selector field for fixed effort and for execution modes.
+// A resolved request can report a fixed effort without identifying the mode.
 internal sealed class ModelChoice {
     internal readonly string Model,Effort;
+    internal readonly RunMode Mode;
     internal readonly bool PersistentAlias;
     static readonly Regex Slug=new Regex(@"^[a-z0-9][a-z0-9_./:+-]{0,95}$",RegexOptions.CultureInvariant);
     internal static readonly ModelChoice Empty=new ModelChoice("","");
@@ -17,12 +20,24 @@ internal sealed class ModelChoice {
         @"^\s*(gpt-\d+(?:\.\d+)*(?:-[a-z0-9.]+)*)(?:\s+(astra|sol|terra|luna|codex))?(?:[\s·•|/]+(low|medium|high|xhigh|extra[\s-]*high|max|ultra|persistent|minimal|none|低|中|高|极高|最高))?\s*$",
         RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     internal ModelChoice(string model,string effort):this(model,effort,false){}
-    ModelChoice(string model,string effort,bool request){
-        Model=Safe(model);Effort=Safe(effort);
-        // Codex ModelInfo::resolve_reasoning_effort keeps "persistent" in
-        // settings but emits "disabled" in resolved Responses API fields.
-        PersistentAlias=request&&Effort=="disabled";
-        if(PersistentAlias)Effort="persistent";
+    ModelChoice(string model,string setting,bool request){
+        Model=Safe(model);setting=Safe(setting);Effort="";
+        PersistentAlias=request&&setting=="disabled";
+        if(PersistentAlias||setting=="persistent")Mode=RunMode.Persistent;
+        else if(setting=="ultra")Mode=RunMode.Ultra;
+        else if(setting=="low"||setting=="medium"||setting=="high"||setting=="xhigh"||
+                setting=="max"||setting=="none"||setting=="minimal"){
+            Effort=setting;
+            Mode=request?RunMode.Unknown:RunMode.Standard;
+        }
+    }
+    ModelChoice(string model,RunMode mode,string effort,bool alias){
+        Model=model;Mode=mode;Effort=effort;PersistentAlias=alias;
+    }
+    // Preserve the existing three-line preference file. Ultra's request
+    // effort is observed separately and is never pinned as a standard preset.
+    internal string Selection {
+        get{return Mode==RunMode.Persistent?"persistent":Mode==RunMode.Ultra?"ultra":Effort;}
     }
     internal static ModelChoice FromRequest(string model,string effort){
         return new ModelChoice(model,effort,true);
@@ -31,13 +46,23 @@ internal sealed class ModelChoice {
         s=(s??"").Trim().ToLowerInvariant();
         return Slug.IsMatch(s)?s:"";
     }
-    internal bool Known { get{return Model!=""||Effort!="";} }
-    internal bool Same(ModelChoice b){return b!=null&&Model==b.Model&&Effort==b.Effort;}
+    internal bool Known { get{return Model!=""||Mode!=RunMode.Unknown||Effort!="";} }
+    internal bool Same(ModelChoice b){return b!=null&&Model==b.Model&&Mode==b.Mode&&Effort==b.Effort;}
     internal bool ModelDiffers(ModelChoice b){return Model!=""&&b.Model!=""&&Model!=b.Model;}
-    internal bool EffortDiffers(ModelChoice b){return Effort!=""&&b.Effort!=""&&Effort!=b.Effort;}
+    internal bool ModeDiffers(ModelChoice b){
+        if(Mode!=RunMode.Unknown&&b.Mode!=RunMode.Unknown)return Mode!=b.Mode;
+        return (Mode==RunMode.Persistent&&b.Effort!="")||(b.Mode==RunMode.Persistent&&Effort!="");
+    }
+    internal bool EffortDiffers(ModelChoice b){return Effort!=""&&b.Effort!=""&&Effort!=b.Effort&&!ModeDiffers(b);}
+    internal bool Differs(ModelChoice b){return ModelDiffers(b)||ModeDiffers(b)||EffortDiffers(b);}
     internal ModelChoice WithFallback(ModelChoice b){
-        if((Model!=""||b.Model=="")&&(Effort!=""||b.Effort==""))return this;
-        return new ModelChoice(Model!=""?Model:b.Model,Effort!=""?Effort:b.Effort);
+        string model=Model!=""?Model:b.Model;
+        bool compatible=!ModelDiffers(b)&&!ModeDiffers(b);
+        RunMode mode=Mode==RunMode.Unknown&&compatible?b.Mode:Mode;
+        string effort=Effort==""&&compatible&&mode!=RunMode.Persistent?b.Effort:Effort;
+        bool alias=PersistentAlias||(compatible&&b.PersistentAlias);
+        if(model==Model&&mode==Mode&&effort==Effort&&alias==PersistentAlias)return this;
+        return new ModelChoice(model,mode,effort,alias);
     }
     // Only accept complete, recognized labels from the model picker itself.
     internal static ModelChoice ParsePicker(string label){
@@ -66,7 +91,7 @@ internal sealed class TurnRoute {
     internal TurnRoute Copy(){return (TurnRoute)MemberwiseClone();}
     internal void Configure(ModelChoice value,bool context){
         ModelChoice old=context?Context:Applied;
-        if(!Prior.Known&&(old.ModelDiffers(value)||old.EffortDiffers(value)))Prior=old;
+        if(!Prior.Known&&old.Differs(value))Prior=old;
         if(context)Context=value.WithFallback(old);else Applied=value.WithFallback(old);
     }
     internal void Response(string model,long at){
@@ -82,13 +107,15 @@ internal sealed class TurnRoute {
 internal sealed class RouteCheck {
     internal readonly TurnRoute Turn;
     internal readonly ModelChoice Target;
-    internal ModelChoice ModelDifference=ModelChoice.Empty,EffortDifference=ModelChoice.Empty;
-    internal bool Alert {get{return Turn.Redirected||ModelDifference.Known||EffortDifference.Known;}}
+    internal ModelChoice ModelDifference=ModelChoice.Empty,ModeDifference=ModelChoice.Empty,EffortDifference=ModelChoice.Empty;
+    internal bool Alert {get{return Turn.Redirected||ModelDifference.Known||ModeDifference.Known||EffortDifference.Known;}}
     internal bool Verified {get{return !Alert&&Target.Model!=""&&Turn.Reply.Model!=""&&Turn.Unlabelled==0;}}
     internal string Status {get{
         if(Turn.Redirected)return "已改路由";
-        if(ModelDifference.Known)return EffortDifference.Known?"模型与档位不符":"模型不符";
-        if(EffortDifference.Known)return "档位不符";
+        if(ModeDifference.Known&&EffortDifference.Known)return ModelDifference.Known?"多项配置不符":"模式与强度不符";
+        if(ModeDifference.Known)return ModelDifference.Known?"模型与模式不符":"模式不符";
+        if(EffortDifference.Known)return ModelDifference.Known?"模型与强度不符":"强度不符";
+        if(ModelDifference.Known)return "模型不符";
         if(Verified)return "模型一致";
         if(Turn.Unlabelled>0)return "响应缺少型号";
         if(Turn.Reply.Model!="")return "缺少预期型号";
@@ -105,6 +132,7 @@ internal sealed class RouteCheck {
     }
     void Check(ModelChoice actual){
         if(!ModelDifference.Known&&Target.ModelDiffers(actual))ModelDifference=actual;
+        if(!ModeDifference.Known&&Target.ModeDiffers(actual))ModeDifference=actual;
         if(!EffortDifference.Known&&Target.EffortDiffers(actual))EffortDifference=actual;
     }
 }
@@ -169,7 +197,7 @@ internal partial class View {
     internal List<AgentRoute> Agents=new List<AgentRoute>();
     internal ModelChoice Picker=ModelChoice.Empty,Before=ModelChoice.Empty,Guard=ModelChoice.Empty;
     internal long GuardSince;
-    internal bool PickerAlert {get{return Guard.ModelDiffers(Picker)||Guard.EffortDiffers(Picker);}}
+    internal bool PickerAlert {get{return Guard.Differs(Picker);}}
     internal RouteCheck MainRoute {get{
         if(Current==null)return null;
         var t=Current.Route;
@@ -260,12 +288,14 @@ internal sealed class RouteGuard {
         if(value.Model!=""){Choice=value;Since=at;}
     }
     internal void Save(string path,ModelChoice choice,long now){
+        // A resolved effort without a known selector cannot identify a mode.
+        if(choice.Mode==RunMode.Unknown)choice=new ModelChoice(choice.Model,"");
         if(choice.Model=="")File.Delete(path);
         else{
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllLines(path,new[]{choice.Model,choice.Effort,now.ToString()});
+            File.WriteAllLines(path,new[]{choice.Model,choice.Selection,now.ToString()});
         }
-        Choice=choice;Since=choice.Model==""?0:now;
+        Choice=new ModelChoice(choice.Model,choice.Selection);Since=choice.Model==""?0:now;
     }
 }
 }

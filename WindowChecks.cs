@@ -39,8 +39,23 @@ internal partial class Companion {
         ui.Full.Measure(new Size(356,812));ui.Full.Arrange(new Rect(0,0,356,812));ui.Full.UpdateLayout();
         string labels=ReadLabels(ui.Full);
         Require(!v.Alert&&labels.Contains("Persistent")&&labels.Contains("差异 0")&&!labels.Contains("Disabled"),"Persistent UI");
+        Require(Descendants<TextBlock>(ui.Full).Count(x=>x.Text=="不适用")==3,"no fixed effort in picker, main and child");
+        Require(Descendants<TextBlock>(ui.Full).Count(x=>x.Text=="运行模式")==3,"three explicit mode labels");
         Require(Descendants<TextBlock>(ui.Full).Count(x=>x.Text.Contains("Persistent")&&Convert.ToString(x.ToolTip).Contains("disabled"))>=2,"request alias tooltips");
-        Console.WriteLine("PASS | Persistent labels and raw-value tooltips on main and agent rows");
+        Func<string> peek=()=>{
+            var fly=ui.Flyout(4);fly.Measure(new Size(328,700));fly.Arrange(new Rect(0,0,328,700));fly.UpdateLayout();
+            return ReadLabels(fly);
+        };
+        string text=peek();
+        Require(text.Contains("运行模式 Persistent")&&text.Contains("固定思考强度 不适用"),"Persistent hover classification");
+        v.Agents.Clear();turn.Context=new ModelChoice(choice.Model,"ultra");turn.Update=ModelChoice.Empty;
+        text=peek();
+        Require(text.Contains("运行模式 Ultra")&&text.Contains("固定思考强度 未知"),"Ultra unknown independently");
+        turn.Update=ModelChoice.FromRequest("","xhigh");text=peek();
+        Require(text.Contains("运行模式 Ultra")&&text.Contains("固定思考强度 XHigh")&&!v.Alert,"Ultra observed strength");
+        v.Guard=choice;
+        Require(Dashboard.NoticeText(v).Contains("模式不符")&&!Dashboard.NoticeText(v).Contains("强度不符"),"mode warning");
+        Console.WriteLine("PASS | mode and strength labels in picker, main, child, hover and alerts");
     }
     static void VerifyWeeklyQuota(){
         var panel=new Dashboard();
@@ -218,7 +233,7 @@ internal partial class Companion {
                     var sample=probe.Selection(window);
                     if(sample!=null&&sample.Choice.Known){
                         Require(probe.Selection(IntPtr.Zero)==null,"selector leaked to another window");
-                        Console.WriteLine("Live picker | {0}/{1} | sampled in {2} ms",sample.Choice.Model,sample.Choice.Effort,clock.ElapsedMilliseconds);
+                        Console.WriteLine("Live picker | {0}/{1} | sampled in {2} ms",sample.Choice.Model,sample.Choice.Selection,clock.ElapsedMilliseconds);
                         return;
                     }
                     Thread.Sleep(30);

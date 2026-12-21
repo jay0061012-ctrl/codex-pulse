@@ -57,6 +57,7 @@ internal static class RoutingChecks {
         root.Line(Event("item_completed","\"thread_id\":\"parent\",\"turn_id\":\"one\",\"item\":{\"type\":\"SubAgentActivity\",\"kind\":\"started\",\"model\":\""+A+"\",\"reasoning_effort\":\"disabled\",\"agent_thread_id\":\"worker\"}"));
         var dispatch=root.Dispatches["worker"].Expected;
         Test(dispatch.PersistentAlias&&dispatch.Same(local)&&root.Route.Update.PersistentAlias&&picker.Same(local),"API alias sources");
+        Test(dispatch.Mode==RunMode.Persistent&&dispatch.Effort==""&&root.Route.Config.Effort=="","Persistent never occupies fixed effort");
         var v=new View{Current=root,Picker=picker,Before=picker,Guard=local};
         Test(v.MainRoute.Verified&&!v.Alert,"Persistent picker, pinned value and update agree");
         var child=new TurnRoute{Context=local,Applied=local};
@@ -69,13 +70,50 @@ internal static class RoutingChecks {
         Test(changed.Alert&&changed.ModelDifference.Model==B&&!changed.EffortDifference.Known,"model change still reported");
         foreach(var effort in new[]{"max","high","none","low","ultra"}){
             var other=new ModelChoice(A,effort);
-            Test(new RouteCheck(new TurnRoute{Context=other},dispatch).EffortDifference.Known,"real child change "+effort);
-            Test(new RouteCheck(root.Route,other).EffortDifference.Known,"real pin change "+effort);
+            var diff=new RouteCheck(new TurnRoute{Context=other},dispatch);
+            Test(diff.ModeDifference.Known&&!diff.EffortDifference.Known&&diff.Status=="模式不符","real child mode change "+effort);
+            Test(new RouteCheck(root.Route,other).ModeDifference.Known,"real pin mode change "+effort);
         }
         Test(!new ModelChoice(A,"disabled").Same(local)&&!new ModelChoice(A,"").Same(local),"no blanket normalization of local or missing values");
         root.Line(Event("task_started","\"turn_id\":\"two\""));
         Test(root.PreviousIssue==null,"no false historical difference");
         Console.WriteLine("PASS | Persistent request alias, picker, guard, parent, child, missing update and real mismatches");
+    }
+    static void Modes(string home){
+        var ultra=ModelChoice.ParsePicker("GPT-6.3 Astra Ultra");
+        var wire=ModelChoice.FromRequest("","xhigh");
+        var max=new ModelChoice(A,"max");
+        Test(ultra.Mode==RunMode.Ultra&&ultra.Effort==""&&wire.Mode==RunMode.Unknown,"Ultra is independent from request strength");
+        Test(max.Mode==RunMode.Standard&&!ultra.EffortDiffers(max)&&ultra.ModeDiffers(max),"cross-mode classification");
+        foreach(var effort in new[]{"low","medium","high","xhigh","max"}){
+            var choice=new ModelChoice(A,effort);
+            Test(choice.Mode==RunMode.Standard&&choice.Effort==effort,"standard "+effort);
+        }
+        var turn=new TurnRoute{Context=ultra,Applied=ultra};
+        turn.Response(A,1);
+        Test(turn.Config.Mode==RunMode.Ultra&&turn.Config.Effort=="","Ultra without request strength");
+        turn.Update=wire;
+        Test(turn.Config.Mode==RunMode.Ultra&&turn.Config.Effort=="xhigh"&&new RouteCheck(turn,ultra).Verified,"independent Ultra effort");
+        Test(new RouteCheck(turn,ModelChoice.FromRequest(A,"xhigh")).Verified,"resolved Ultra dispatch");
+        Test(new RouteCheck(turn,ModelChoice.FromRequest(A,"max")).EffortDifference.Known,"different request strengths");
+        Test(new RouteCheck(turn,new ModelChoice(A,"xhigh")).Status=="模式不符","selected XHigh is not Ultra");
+        var fixedDiff=new RouteCheck(new TurnRoute{Context=new ModelChoice(A,"high")},max);
+        Test(fixedDiff.Status=="强度不符"&&!fixedDiff.ModeDifference.Known,"standard effort changed");
+        Test(!new RouteCheck(new TurnRoute{Context=ModelChoice.Empty},ultra).Alert,"absent mode is unknown");
+        Test(new TurnRoute{Context=ultra,Applied=max}.Config.Effort=="","never borrow effort from another mode");
+        Test(new TurnRoute{Context=ultra,Applied=new ModelChoice(B,"low")}.Config.Effort=="","never borrow effort from another model");
+        string path=Path.Combine(home,"test-guard.txt");
+        var partialGuard=new RouteGuard();
+        partialGuard.Save(path,ModelChoice.FromRequest(A,"xhigh"),123);
+        Test(partialGuard.Choice.Model==A&&partialGuard.Choice.Mode==RunMode.Unknown&&partialGuard.Choice.Effort=="","guard cannot infer selection from a request");
+        foreach(var selection in new[]{"persistent","ultra","max"}){
+            File.WriteAllLines(path,new[]{A,selection,"123"});
+            var guard=new RouteGuard();guard.Load(path);
+            Test(guard.Choice.Selection==selection&&guard.Since==123,"old preference "+selection);
+            guard.Save(path,selection=="ultra"?turn.Config:guard.Choice,456);
+            Test(File.ReadAllLines(path)[1]==selection&&guard.Choice.Selection==selection,"round trip "+selection);
+        }
+        Console.WriteLine("PASS | separate mode/effort, Ultra request strength, unknown evidence and 2.9.1 preferences");
     }
     static void Picker(string home){
         var a=ModelChoice.ParsePicker("GPT-6.3 Astra \u00a0 Max");
@@ -110,7 +148,7 @@ internal static class RoutingChecks {
         Turns();Persistent();
         var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-routing-"+Guid.NewGuid().ToString("N")));
         try{
-            Picker(dir.FullName);
+            Modes(dir.FullName);Picker(dir.FullName);
             var v=Fixture(dir.FullName,128);
             Test(v.MainRoute.Verified&&v.MainRoute.Turn.Responses==2&&v.Current.Sum.Total==240,"main isolated");
             Test(v.Agents.Count==128&&v.Agents.All(x=>x.Current)&&v.Agents.Count(x=>x.Running)==1&&v.Agents.Count(x=>x.Check.Alert)==1,"128 children");
@@ -136,13 +174,13 @@ internal static class RoutingChecks {
         var v=data.Read("",DateTime.Now,id);
         if(v.Current!=null){
             var t=v.Current.Route;
-            Console.WriteLine("Local session | configured {0}/{1} usage {2} x{3}, issues {4}, agents {5}, current {6}",t.Config.Model,t.Config.Effort,t.Reply.Model,t.Responses,v.Alert,v.Agents.Count,v.Agents.Count(x=>x.Current));
-            foreach(var a in v.Agents.Take(4))Console.WriteLine("Agent | dispatched {0}/{1}, turn {2}/{3}, reply {4}, {5}, {6}",a.Dispatch.Model,a.Dispatch.Effort,a.Check.Turn.Config.Model,a.Check.Turn.Config.Effort,a.Check.Turn.Reply.Model,a.State,a.Check.Status);
+            Console.WriteLine("Local session | configured {0}/{1} usage {2} x{3}, issues {4}, agents {5}, current {6}",t.Config.Model,t.Config.Selection,t.Reply.Model,t.Responses,v.Alert,v.Agents.Count,v.Agents.Count(x=>x.Current));
+            foreach(var a in v.Agents.Take(4))Console.WriteLine("Agent | dispatched {0}/{1}, turn {2}/{3}, reply {4}, {5}, {6}",a.Dispatch.Model,a.Dispatch.Selection,a.Check.Turn.Config.Model,a.Check.Turn.Config.Selection,a.Check.Turn.Reply.Model,a.State,a.Check.Status);
         }
         var snap=data.Read("",DateTime.Now);
         foreach(var chat in snap.Choices.Select(x=>data.Read("",DateTime.Now,x.Id)).OrderByDescending(x=>x.Agents.Count).Take(3)){
             Console.WriteLine("Local replay | agents {0}, response evidence {1}, alerts {2}, active {3}",chat.Agents.Count,chat.Agents.Count(x=>x.Check.Turn.Reply.Known),chat.Agents.Count(x=>x.Check.Alert),chat.Agents.Count(x=>x.Running));
-            foreach(var g in chat.Agents.Where(x=>x.Check.Alert).GroupBy(x=>string.Join(" ",x.Dispatch.Model,x.Dispatch.Effort,"|",x.Check.Turn.Applied.Model,x.Check.Turn.Applied.Effort,"|",x.Check.Turn.Config.Model,x.Check.Turn.Config.Effort,"|",x.Check.Turn.Reply.Model,"|",x.Check.Turn.Prior.Model,x.Check.Turn.Prior.Effort,"|",x.Check.Status)).Take(5))
+            foreach(var g in chat.Agents.Where(x=>x.Check.Alert).GroupBy(x=>string.Join(" ",x.Dispatch.Model,x.Dispatch.Selection,"|",x.Check.Turn.Applied.Model,x.Check.Turn.Applied.Selection,"|",x.Check.Turn.Config.Model,x.Check.Turn.Config.Selection,"|",x.Check.Turn.Reply.Model,"|",x.Check.Turn.Prior.Model,x.Check.Turn.Prior.Selection,"|",x.Check.Status)).Take(5))
                 Console.WriteLine("  dispatch / settings / turn / response / previous  {0} x{1}",g.Key,g.Count());
         }
     }

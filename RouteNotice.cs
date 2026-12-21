@@ -41,7 +41,7 @@ internal partial class Companion {
         }
         string key=host.ToInt64()+"|"+appliedRoute+"|";
         if(v.PickerAlert){
-            key+=v.Picker.Model+"|"+v.Picker.Effort;
+            key+=v.Picker.Model+"|"+v.Picker.Selection;
             if(key==lastPickerAlert)return;
             lastPickerAlert=key;
         }else{

@@ -57,7 +57,29 @@ class Preview {
         bmp.Render(e);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
         using(var file=File.Create(name+".png"))enc.Save(file);Console.WriteLine("{0} {1}",name,size);
     }
+    static void ModePreview(){
+        string model="gpt-6.3-astra";
+        var choice=new ModelChoice(model,"persistent");
+        var wire=ModelChoice.FromRequest(model,"disabled");
+        var turn=new TurnRoute{Context=choice,Applied=choice,Update=wire};
+        turn.Response(model,1);turn.Response(model,2);
+        var current=new Log{Model=model,Route=turn,Window=258400,Context=86300,Turns=1,Users=1,Replies=2,Thinking=3,Commands=4};
+        var v=new View{Current=current,Picker=choice,Before=choice};
+        foreach(string selection in new[]{"persistent","ultra","max"}){
+            var chosen=new ModelChoice(model,selection);
+            var request=selection=="persistent"?wire:ModelChoice.FromRequest(model,selection=="ultra"?"xhigh":"max");
+            var child=new TurnRoute{Context=chosen,Applied=chosen,Update=request};
+            child.Response(model,3);
+            v.Agents.Add(new AgentRoute{Id=selection,Path="/root/"+(selection=="persistent"?"review":selection=="ultra"?"build":"test"),
+                Current=true,Running=true,State="运行中",Dispatch=request,Check=new RouteCheck(child,request)});
+        }
+        var ui=new Dashboard();ui.Render(v);ui.Go(7);
+        Checks.Check(!v.Alert,"mode example should be consistent");
+        Png(ui.Full,356,double.PositiveInfinity,"mode-example",2);
+        Png(ui.Flyout(4),328,double.PositiveInfinity,"mode-hover",2);
+    }
     static void RoutePreview(){
+        ModePreview();
         var dir=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pulse-preview-"+Guid.NewGuid().ToString("N")));
         try{
             var view=RoutingChecks.Fixture(dir.FullName,128);
@@ -75,11 +97,11 @@ class Preview {
             Png(Dashboard.NoticeCard(view),328,double.PositiveInfinity,"route-notice",2);
             Png(ui.SelectorPreview(),double.PositiveInfinity,46,"route-strip",3);
             ModelChoice guard=ModelChoice.Empty;ui.SetGuard=choice=>guard=choice;
-            Press(ui,"固定主模型与档位");Checks.Check(guard.Same(model),"set guard");
+            Press(ui,"固定当前配置");Checks.Check(guard.Same(model),"set guard");
             view.Guard=guard;view.GuardSince=view.Current.Started+1;
             view.Picker=new ModelChoice("gpt-6.2-sol","low");ui.Render(view);
             Png(ui.Full,356,812,"route-guard",2);
-            Press(ui,"取消固定主模型与档位");Checks.Check(!guard.Known,"unset guard");
+            Press(ui,"取消固定");Checks.Check(!guard.Known,"unset guard");
             Press(ui,"下一页子代理");Press(ui,"上一页子代理");
             Press(ui,"子代理筛选 · 差异");ui.Render(view);
             ui.Full.Measure(new Size(356,790));ui.Full.Arrange(new Rect(0,0,356,790));ui.Full.UpdateLayout();

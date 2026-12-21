@@ -218,7 +218,7 @@ internal partial class Dashboard {
             ActionBox(Pair(Txt("随 Codex 启动"),Txt(StartWithCodex==null?"未确认":StartWithCodex==true?"开":"关",13,Blue)),SwitchCodexStart,"打开 Codex 时自动启动仪表盘",Card,1,8),
             Div(6),ActionBox(Pair(Txt("登录 Windows 后启动"),Txt(AutoStart?"开":"关",13,Blue)),SwitchStart,"仅控制 Codex Pulse",Card,1,8),
             Div(6),ActionBox(Pair(Txt("退出 Codex Pulse",13,"#FDA4A4"),Icon("close",16,Sub)),Exit,"关闭面板并退出后台进程",Card,1,8)));
-            c.Children.Add(Tile(Heading("info","本机统计",Txt("v2.9.1",12,Dim)),Div(),
+            c.Children.Add(Tile(Heading("info","本机统计",Txt("v2.9.2",12,Dim)),Div(),
             Note("根据本机 Codex 桌面日志中的窗口和对话编号匹配会话记录。不读取凭据，不向网络发送数据。",12.5,Sub),
             Margin(Note("悬停查看数据，右键图标可打开总览和设置。随 Codex 静默启动，不显示托盘图标。"),0,10)));
     }

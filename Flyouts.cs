@@ -38,7 +38,7 @@ internal partial class Dashboard {
         var row=Row();row.HorizontalAlignment=HorizontalAlignment.Center;
         var items=new[]{Icon("pulse",16,"#D2D2D5"),Icon("token",14,"#D2D2D5"),Ring(quota,quota>=0&&quota<15?Amber:"#337DF6","#56575C"),Ring(ctx,ctx>85?Amber:"#A2A3AA","#57585D")};
         string[] names={"生成速度","用量与缓存","剩余额度","上下文窗口"};
-        if(V!=null&&V.Alert){items[3]=Icon("warning",17,Red);names[3]="模型路由或档位存在差异";}
+        if(V!=null&&V.Alert){items[3]=Icon("warning",17,Red);names[3]="模型、运行模式或思考强度存在差异";}
         for(int i=0;i<4;i++){
             UIElement icon=items[i];
             if(Pitch<16)icon=new Viewbox{Width=Pitch-1,Height=Pitch-1,Stretch=Stretch.Uniform,Child=icon};

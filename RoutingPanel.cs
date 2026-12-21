@@ -10,6 +10,17 @@ internal partial class Dashboard {
     const int PageSize=8;
     int agentFilter,agentPage;
     internal Action<ModelChoice> SetGuard=delegate{};
+    static string ModeName(ModelChoice option){
+        switch(option.Mode){
+            case RunMode.Persistent:return "Persistent";
+            case RunMode.Ultra:return "Ultra";
+            case RunMode.Standard:return "标准";
+            default:return "未知";
+        }
+    }
+    static string FixedEffort(ModelChoice option){
+        return option.Mode==RunMode.Persistent?"不适用":EffortName(option.Effort);
+    }
     static string EffortName(string value){
         switch(value){
             case "":return "未知";
@@ -19,11 +30,12 @@ internal partial class Dashboard {
     }
     static string ChoiceLabel(ModelChoice option){
         string name=option.Model==""?"型号未知":Model(option.Model);
-        return name+"  ·  "+EffortName(option.Effort);
+        string mode=option.Mode==RunMode.Unknown&&option.Effort!=""?"":"  ·  "+ModeName(option);
+        return name+mode+(option.Effort!=""?"  ·  "+FixedEffort(option):"");
     }
     static string RouteTone(RouteCheck check){return check.Alert?Red:check.Verified?Green:Dim;}
     static string Summary(View v){
-        if(v.PickerAlert)return "选择与固定值不符";
+        if(v.PickerAlert)return "预检 · "+new RouteCheck(new TurnRoute{Context=v.Picker},v.Guard).Status;
         if(v.Current==null)return "等待对话";
         var main=v.MainRoute;
         if(main.Alert)return main.Status;
@@ -38,10 +50,16 @@ internal partial class Dashboard {
         }
         var a=check.Target;
         var b=check.ModelDifference;
+        var mode=check.ModeDifference;
         var e=check.EffortDifference;
-        string m=b.Known?(a.Model==""?Model(check.Turn.FirstReply.Model):Model(a.Model))+"  →  "+Model(b.Model):"";
-        string f=e.Known?EffortName(a.Effort)+"  →  "+EffortName(e.Effort):"";
-        return m+(m!=""&&f!=""?"  ·  ":"")+f;
+        var lines=new System.Collections.Generic.List<string>();
+        if(b.Known)lines.Add("模型  "+(a.Model==""?Model(check.Turn.FirstReply.Model):Model(a.Model))+"  →  "+Model(b.Model));
+        if(mode.Known)lines.Add("模式  "+ChangeMode(a)+"  →  "+ChangeMode(mode));
+        if(e.Known)lines.Add("强度  "+FixedEffort(a)+"  →  "+FixedEffort(e));
+        return string.Join("\n",lines);
+    }
+    static string ChangeMode(ModelChoice choice){
+        return choice.Mode==RunMode.Unknown&&choice.Effort!=""?"固定强度 "+FixedEffort(choice):ModeName(choice);
     }
     internal static string NoticeText(View v){
         if(v.PickerAlert)return "固定为 "+ChoiceLabel(v.Guard)+"\n当前选择 "+ChoiceLabel(v.Picker);
@@ -66,10 +84,11 @@ internal partial class Dashboard {
             Row(Txt(status,12,color,true),Margin(Icon("right",13,color),4)));
         var content=Col(first);
         if(hover){
-            var t=V.MainRoute;
-            string effort=t==null?"未知":EffortName(t.Turn.Config.Effort);
-            content.Children.Add(Margin(Pair(Txt("思考强度  "+effort,12,Sub),
-                Txt("子代理  "+live+" / "+total+" 运行中",12,Sub)),0,5));
+            var config=V.MainRoute==null?ModelChoice.Empty:V.MainRoute.Turn.Config;
+            content.Children.Add(Margin(Cells(
+                Col(Txt("运行模式",12,Dim),Margin(Txt(ModeName(config),13,Text,true),0,2)),
+                Col(Txt("固定思考强度",12,Dim),Margin(Txt(FixedEffort(config),13,Text,true),0,2)),
+                Col(Txt("子代理运行中",12,Dim),Margin(Txt(live+" / "+total,13,Text,true),0,2))),0,8));
         }
         var link=ActionBox(content,()=>{if(hover)Details(7);else Go(7);},"查看模型路由与子代理",
             V.Alert?RedBg:hover?Muted:Card,hover?9:12,hover?8:10);
@@ -78,20 +97,28 @@ internal partial class Dashboard {
     }
     static Grid Evidence(string label,string value,string tone=Text,bool persistentAlias=false){
         var right=Txt(value,12,tone,true);right.MaxWidth=202;
-        string tip=persistentAlias?value+"\nCodex 将 Persistent 档写为请求参数 disabled。":value;
+        string tip=persistentAlias?value+"\nPersistent 模式在请求记录中写作 disabled，固定思考强度不适用。":value;
         return Margin(Pair(Txt(label,12,Sub),Tip(right,tip)),0,3,0,3);
     }
-    static Grid ConfigRow(string name,ModelChoice value,string tone=Text,bool persistentAlias=false){
-        return Evidence(name,value.Known?ChoiceLabel(value):"未读到",value.Known?tone:Dim,value.PersistentAlias||persistentAlias);
+    static Grid ConfigRow(string name,ModelChoice value,string tone=Text){
+        return Evidence(name,value.Known?ChoiceLabel(value):"未读到",value.Known?tone:Dim,value.PersistentAlias);
+    }
+    static void AddConfiguration(StackPanel rows,string name,ModelChoice value,ModelChoice target){
+        rows.Children.Add(Evidence(name,value.Model==""?"未读到":Model(value.Model),
+            value.Model==""?Dim:target.ModelDiffers(value)?Red:Text));
+        rows.Children.Add(Evidence("运行模式",ModeName(value),
+            target.ModeDiffers(value)?Red:value.Mode==RunMode.Unknown?Dim:Blue,value.PersistentAlias));
+        rows.Children.Add(Evidence("固定思考强度",FixedEffort(value),
+            target.EffortDiffers(value)?Red:value.Effort==""?Dim:Text));
     }
     static void AddEvidence(StackPanel rows,RouteCheck check,bool child){
         var turn=check.Turn;
         ModelChoice config=turn.Config;
-        if(turn.Applied.Known&&(turn.Applied.ModelDiffers(turn.Context)||turn.Applied.EffortDiffers(turn.Context)))
+        if(turn.Applied.Known&&turn.Applied.Differs(turn.Context))
             rows.Children.Add(ConfigRow("会话设置",turn.Applied));
-        rows.Children.Add(ConfigRow("本轮配置",config,check.Target.ModelDiffers(config)||check.Target.EffortDiffers(config)?Red:Text,
-            turn.Update.PersistentAlias&&config.Effort=="persistent"));
-        if(turn.Update.EffortDiffers(config))rows.Children.Add(Evidence("配置更新",EffortName(turn.Update.Effort),Red,turn.Update.PersistentAlias));
+        AddConfiguration(rows,"本轮模型",config,check.Target);
+        if(turn.Update.ModeDiffers(config))rows.Children.Add(Evidence("请求模式",ChangeMode(turn.Update),Red,turn.Update.PersistentAlias));
+        if(turn.Update.EffortDiffers(config))rows.Children.Add(Evidence("请求强度",FixedEffort(turn.Update),Red));
         string response=turn.Reply.Model!=""?Model(turn.Reply.Model):turn.Unlabelled>0?"型号未知":"等待响应";
         string label=child?"响应模型":"响应模型"+(turn.Responses==0?"":"  × "+turn.Responses);
         rows.Children.Add(Evidence(label,response,turn.Reply.Model==""?Dim:check.Target.ModelDiffers(turn.Reply)?Red:Text));
@@ -102,14 +129,14 @@ internal partial class Dashboard {
         var v=V;var check=v.MainRoute;
         var source=v.Picker.Model!=""?v.Picker:check==null?ModelChoice.Empty:check.Turn.Config;
         bool guarded=v.Guard.Model!="";
-        var topRows=Col(Heading("target","发送前检查",Txt(guarded?"已固定":"自动核对",12,v.PickerAlert?Red:Blue)),Div(7),
-            ConfigRow("当前按钮",v.Picker,v.PickerAlert?Red:Text));
+        var topRows=Col(Heading("target","发送前检查",Txt(guarded?"已固定":"自动核对",12,v.PickerAlert?Red:Blue)),Div(7));
+        AddConfiguration(topRows,"当前模型",v.Picker,v.Guard);
         if(guarded)topRows.Children.Add(ConfigRow("固定值",v.Guard));
         if(v.PickerAlert)topRows.Children.Add(Margin(Note("当前选择与固定值不同，请在发送前确认。",12,Red),0,3));
         if(guarded||source.Model!=""){
-            string title=guarded?"取消固定":source.Effort==""?"固定主模型":"固定主模型与档位";
+            string title=guarded?"取消固定":source.Mode==RunMode.Unknown?"仅固定模型":"固定当前配置";
             var action=ActionBox(Pair(Txt(title,12,Blue,true),Icon(guarded?"close":"pin",14,Blue)),
-                ()=>SetGuard(guarded?ModelChoice.Empty:source),guarded?"取消固定主模型与档位":"固定主模型与档位 · "+ChoiceLabel(source),"#233045",10,7);
+                ()=>SetGuard(guarded?ModelChoice.Empty:source),guarded?title:title+" · "+ChoiceLabel(source),"#233045",10,7);
             topRows.Children.Add(Margin(action,0,8));
             if(!guarded&&v.Picker.Model=="")topRows.Children.Add(Margin(Note("当前按钮不可读，将采用本轮配置。"),0,5));
         }
@@ -124,7 +151,7 @@ internal partial class Dashboard {
         }
         c.Children.Add(Tile(rows));
         AddAgents(c);
-        c.Children.Add(Margin(Note("按本机记录逐次核对模型。思考强度取自配置，无法验证后端算力或阻止改派。固定值仅用于本机主对话，子代理按各自派发配置核对。"),4,2,4,10));
+        c.Children.Add(Margin(Note("模型按本机响应记录核对。模式与固定强度来自配置，无法验证后端算力或阻止改派。子代理按各自的派发配置核对。"),4,2,4,10));
     }
     Border FilterButton(int index,string label){
         bool active=agentFilter==index;
