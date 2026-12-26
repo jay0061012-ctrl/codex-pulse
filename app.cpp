@@ -81,7 +81,7 @@ void App::locate(HWND fg){
         resetAnchor();nextPoll=0;dirty=true;
         view=std::make_shared<View>();view->Desktop=host!=nullptr;view->Guard=guard.Choice;++generation;
         toast.hide();visibleNotice.clear();
-        if(open){panel.layout.reset();state.filter=state.agentPage=0;state.trend=state.previous=false;}
+        if(open){panel.layout.reset();state.filter=state.agentPage=state.workspacePage=0;state.trend=state.previous=false;}
     }
 }
 void App::resetAnchor(){
@@ -134,42 +134,52 @@ void App::position(){
     if(!anchored||settings)tracker->Follow(nullptr,0,1,false,false);
     if(state.follow){
         mini.hide();
+        std::optional<InlineSlot> placement;
         if(anchored&&!settings){
             if(!EqualRect(&r,&lastFrame)||frameDpi!=dpi){
                 if(aligned&&!IsRectEmpty(&lastFrame))dock.Reframe(lastFrame,r,dpi/frameDpi);
                 lastFrame=r;frameDpi=dpi;filter.Clear();nextAlign=0;
             }
-            auto native=usage.Read();auto fix=tracker->Follow(host,hostPid,dpi,native.value_or(dock.NativeRing),active);
+            ComposerLayout layout;
+            auto native=usage.Read();auto fix=tracker->Follow(host,hostPid,dpi,native.value_or(dock.NativeRing),active,&layout);
             if(fix){
                 if(fix!=lastAuto||!aligned){dock.CopyGeometry(*fix);lastAuto=fix;aligned=true;filter.Clear();}
-                hadSelector=true;remember();nextAlign=tickMs()+120;
-            }else if(tracker->HasComposer()&&!hadSelector&&active&&!menuUp&&!mouseDown()&&tickMs()>=nextAlign){
-                probe.ShowUsage=native;
-                bool found=probe.Locate(r.left,r.top,width(r),height(r),dpi,aligned?&dock:nullptr);
-                bool blocked=probe.Obscured||(aligned&&CandidateOverlaps(dock,dpi,host,panel.hwnd,card.hwnd))||
-                    (found&&(!aligned||probe.UnsafeAfterLayout(dock,dpi))&&CandidateOverlaps(probe,dpi,host,panel.hwnd,card.hwnd));
-                aligned=filter.Observe(dock,probe,found,aligned,blocked,dpi,tickMs());lastAuto.reset();
-                nextAlign=tickMs()+(filter.Waiting()||blocked?90:240);
+                hadSelector=true;nextAlign=tickMs()+120;
+                placement=layout.Place(dock,dpi);
+                if(placement)remember();
+            }else if(!hadSelector&&layout.CanProbe(dpi)){
+                if(active&&!menuUp&&!mouseDown()&&tickMs()>=nextAlign){
+                    probe.ShowUsage=native;
+                    bool found=probe.Locate(r.left,r.top,width(r),height(r),dpi,aligned?&dock:nullptr);
+                    bool blocked=probe.Obscured||(aligned&&CandidateOverlaps(dock,dpi,host,panel.hwnd,card.hwnd))||
+                        (found&&(!aligned||probe.UnsafeAfterLayout(dock,dpi))&&CandidateOverlaps(probe,dpi,host,panel.hwnd,card.hwnd));
+                    aligned=filter.Observe(dock,probe,found,aligned,blocked,dpi,tickMs());lastAuto.reset();
+                    nextAlign=tickMs()+(filter.Waiting()||blocked?90:240);
+                }
+                if(aligned)placement=layout.Place(dock,dpi);
             }
         }
-        int gap=aligned?dock.Available(dpi):0;
-        if(anchored&&!settings&&tracker->HasComposer()&&gap>0){
-            pitch=std::clamp((gap-2)/4,8,26);
-            int raw=int(std::ceil((pitch*4+2)*dpi)),sh=2*px(16*dpi);
-            int trim=px(std::max(0.,(raw-(3*pitch+20)*dpi)/2));
-            int sw=raw-2*trim;
-            auto target=bounds(dock.StripX(raw,pitch,dpi)+trim,dock.ModelMid-sh/2,sw,sh);
-            if(iconStamp!=generation||iconPitch!=pitch||iconScale!=dpi||iconChip!=shown||!iconEmbedded||icons.w!=sw||icons.h!=sh){
-                Canvas c;strip(c,*view,sw/dpi,sh/dpi,pitch,shown,true,nowMs());
-                render(icons,sw,sh,dpi,c);iconStamp=generation;iconPitch=pitch;iconScale=dpi;iconChip=shown;iconEmbedded=true;
-            }
-            bar->Present(host,hostPid,target,pitch*dpi,dpi,icons.pixels.data(),icons.pixels.size()*4);
-        }else{if(shown)resetHover();bar->Clear();}
+        presentInline(placement);
     }else{
         bar->Clear();pitch=28;
         if(anchored&&!settings)tracker->Follow(host,hostPid,dpi,false,active);
     }
     if(open||!state.follow)placePanel(r,area,anchored);
+}
+void App::presentInline(const std::optional<InlineSlot>& placement){
+    if(!placement){
+        if(shown||inspectTimer)resetHover();
+        bar->Clear();
+        return;
+    }
+    pitch=placement->pitch;
+    const RECT target=placement->bounds;
+    const int sw=width(target),sh=height(target);
+    if(iconStamp!=generation||iconPitch!=pitch||iconScale!=dpi||iconChip!=shown||!iconEmbedded||icons.w!=sw||icons.h!=sh){
+        Canvas c;strip(c,*view,sw/dpi,sh/dpi,pitch,shown,true,nowMs());
+        render(icons,sw,sh,dpi,c);iconStamp=generation;iconPitch=pitch;iconScale=dpi;iconChip=shown;iconEmbedded=true;
+    }
+    bar->Present(host,hostPid,target,pitch*dpi,dpi,icons.pixels.data(),icons.pixels.size()*4);
 }
 void App::placePanel(RECT r,RECT area,bool anchored){
     const int gap=px(10*dpi);
@@ -315,7 +325,7 @@ void App::accept(){
     view=std::move(u->view);route=u->route;pool=std::move(u->pool);draft=u->draft;
     auto curr=view->Current;
     if(nav||!before||!curr||before->Id!=curr->Id||before->Account!=curr->Account){
-        state.filter=state.agentPage=0;state.trend=state.previous=false;
+        state.filter=state.agentPage=state.workspacePage=0;state.trend=state.previous=false;
         panel.layout.scroll=card.layout.scroll=0;panel.layout.focus=-1;
     }
     if(pool&&curr&&!view->Manual)pool->Pin(route,L"");
@@ -452,6 +462,7 @@ void App::changePage(int page){
     }
     if(page!=7)state.agentPage=state.filter=0;
     if(page!=6)state.trend=state.previous=false;
+    if(page!=2){state.workspaces=false;state.workspacePage=0;state.period=UsageMonth;}
     state.page=page;panel.layout.reset();++generation;
     if(!test)position();
 }
@@ -467,6 +478,7 @@ void App::collapse(){
     if(GetCapture()==panel.hwnd||GetCapture()==mini.hwnd)ReleaseCapture();
     panel.hide();panel.layout.reset();panelStamp=-1;
     state.page=state.filter=state.agentPage=0;state.trend=state.previous=false;
+    state.workspaces=false;state.workspacePage=0;state.period=UsageMonth;
     if(state.follow&&standalone)standalone=false;
     if(!test)position();
 }
@@ -510,6 +522,11 @@ void App::execute(Hit hit){
         case AgentPage:state.agentPage=std::max(0,hit.arg);break;
         case ToggleTrend:state.trend=!state.trend;state.previous=false;break;
         case SwitchWeek:state.previous=hit.arg==1;break;
+        case UsageTab:case SwitchPeriod:
+            if(hit.action==UsageTab)state.workspaces=hit.arg==1;
+            else if(hit.arg>=0&&hit.arg<UsagePeriods)state.period=static_cast<UsagePeriod>(hit.arg);
+            state.workspacePage=0;panel.layout.scroll=0;panel.layout.focus=-1;break;
+        case WorkspacePage:state.workspacePage=std::max(0,hit.arg);panel.layout.focus=-1;break;
         case ShowMenu:menu();return;
         default:return;
         }

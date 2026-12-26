@@ -77,6 +77,7 @@ private:
     void restore();
     void remember();
     void position();
+    void presentInline(const std::optional<InlineSlot>& placement);
     void placePanel(RECT frame,RECT area,bool anchored);
     void tick();
     void recoverPress(bool released);

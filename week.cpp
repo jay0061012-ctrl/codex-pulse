@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace pulse {
 namespace {
@@ -52,12 +53,21 @@ int ShiftCalendar(int date, int days, bool previousMonday = false) {
 using Points = std::vector<const Reading*>;
 using Iterator = Points::iterator;
 
+// Multiple conversations may report a shared counter within the same second.
+// Keep one observation at its highest value, including at a late baseline.
+Iterator Chronological(Iterator first, Iterator end) {
+    std::sort(first, end, [](const Reading* a, const Reading* b) {
+        return a->At == b->At ? a->Used > b->Used : a->At < b->At;
+    });
+    return std::unique(first, end, [](const Reading* a, const Reading* b) {
+        return a->At == b->At;
+    });
+}
+
 // A counter is shared by multiple conversations. Keep its high-water mark
 // within one reset cycle so repeated or lagging samples add no extra usage.
-std::map<int, double> DailyInCycle(Iterator first, Iterator end, int64_t start, bool trend) {
-    std::sort(first, end, [](const Reading* a, const Reading* b) {
-        return a->At == b->At ? a->Used < b->Used : a->At < b->At;
-    });
+std::map<int, double> DailyInCycle(Iterator first, Iterator end, int64_t start) {
+    end = Chronological(first, end);
     std::map<int, double> daily;
     const auto& baseline = **first;
     const bool late = baseline.At > start + 3600;
@@ -72,7 +82,7 @@ std::map<int, double> DailyInCycle(Iterator first, Iterator end, int64_t start, 
         }
         // An isolated late, nonzero baseline gives no daily measurement.
         // A second observation on the same date can still establish zero.
-        if (date && !(trend && it == first && late && p.Used > 0))
+        if (date && !(it == first && late && p.Used > 0))
             daily[date] += std::max(0.0, p.Used - level);
         level = std::max(level, p.Used);
     }
@@ -108,6 +118,23 @@ int Week::FirstDay(int date, bool previousWeek) {
     return ShiftCalendar(date, -6, previousWeek);
 }
 
+QuotaPeriod::QuotaPeriod(const TrendDays& days, int today, bool previous) {
+    const int start = Week::FirstDay(today, previous);
+    Values.fill(-1);
+    double sum = 0;
+    for (int i = 0; i < 7; ++i) {
+        Dates[i] = ShiftDate(start, i);
+        auto it = days.find(Dates[i]);
+        if (it == days.end() || it->second.empty()) continue;
+        const auto& parts = it->second;
+        Split |= parts.size() > 1;
+        Values[i] = std::accumulate(parts.begin(), parts.end(), 0.);
+        sum += Values[i];
+        ++Count;
+    }
+    if (Count) Mean = sum / Count;
+}
+
 TrendDays Week::Trend(const std::vector<Reading>& history, int64_t now) {
     Points points;
     for (const auto& p : history) {
@@ -121,9 +148,11 @@ TrendDays Week::Trend(const std::vector<Reading>& history, int64_t now) {
     for (auto first = points.begin(); first != points.end();) {
         const int64_t reset = (*first)->Reset;
         auto end = first + 1;
-        while (end != points.end() && (*end)->Reset <= reset + 60) ++end;
+        // Readings up to a minute either side of the reported reset can
+        // span two minutes. Bound the whole group to prevent drift chains.
+        while (end != points.end() && (*end)->Reset <= reset + 120) ++end;
         // Keep separate portions when two cycles share one local date.
-        for (const auto& entry : DailyInCycle(first, end, reset - week, true))
+        for (const auto& entry : DailyInCycle(first, end, reset - week))
             result[entry.first].push_back(entry.second);
         first = end;
     }
@@ -139,19 +168,17 @@ std::optional<Week> Week::Build(const std::vector<Reading>& history, const Windo
     Points points;
     for (const auto& p : history) {
         if (p.Reset >= quota.Reset - 60 && p.Reset <= quota.Reset + 60 &&
-            p.At >= start - 60 && p.At <= now && std::isfinite(p.Used)) points.push_back(&p);
+            p.At >= start - 60 && p.At <= now && p.At < p.Reset && std::isfinite(p.Used)) points.push_back(&p);
     }
     if (points.empty()) return std::nullopt;
 
     Week w;
     w.Reset = quota.Reset;
     w.Marker = RemainingPercent(quota.Reset - now);
-    w.Daily = DailyInCycle(points.begin(), points.end(), start, false);
+    points.erase(Chronological(points.begin(), points.end()), points.end());
     const auto& last = *points.back();
     w.Used = 100 - quota.Remaining;
     w.Stale = now - last.At > 10800;
-    auto today = w.Daily.find(LocalDate(now));
-    if (today != w.Daily.end()) w.Today = today->second;
     if (w.Used >= 100) {
         w.Exhaust = last.At;
         return w;

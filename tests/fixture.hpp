@@ -20,6 +20,7 @@ inline View fixture(int64_t nowMs, int agents = 3) {
     Log& log = *view.Current;
     log.Id = L"fixture-main";
     log.Account = L"fixture-account";
+    log.Directory = L"D:\\Projects\\Codex Pulse";
     log.Model = selected.Model;
     log.Effort = selected.Effort;
     log.Title = L"优化面板交互与内存占用";
@@ -85,14 +86,25 @@ inline View fixture(int64_t nowMs, int agents = 3) {
                             nowMs - 7200000, {164500, 122470, 9845, 3215}, 4});
     view.Choices.push_back({L"整理本周用量趋势", L"fixture-usage", log.Model,
                             nowMs - day * 1000, {279304, 198671, 14173, 6958}, 6});
-    view.AccountToday = view.Today;
-    view.AccountMonth = view.Month;
+    view.Workspaces.push_back({log.Directory, true});
+    for (const auto& sample : log.Samples) {
+        auto& usage = view.Workspaces.front().Usage;
+        const int date = LocalDate(sample.At / 1000);
+        usage[UsageAll].Add(sample.T);
+        if (date == view.Date) usage[UsageToday].Add(sample.T);
+        if (date / 100 == view.Date / 100) usage[UsageMonth].Add(sample.T);
+    }
     for (size_t i = 1; i < view.Choices.size(); ++i) {
         const auto& item = view.Choices[i];
+        view.Workspaces.push_back({i == 1 ? L"D:\\Projects\\图标定位" : L"D:\\Examples\\用量分析"});
+        auto& usage = view.Workspaces.back().Usage;
         const int date = LocalDate(item.At / 1000);
-        if (date == view.Date) view.AccountToday.Add(item.Sum);
-        if (date / 100 == view.Date / 100) view.AccountMonth.Add(item.Sum);
+        usage[UsageAll].Add(item.Sum, item.Completed);
+        if (date == view.Date) usage[UsageToday].Add(item.Sum, item.Completed);
+        if (date / 100 == view.Date / 100) usage[UsageMonth].Add(item.Sum, item.Completed);
     }
+    for (const auto& w : view.Workspaces) for (int i = 0; i < UsagePeriods; ++i)
+        view.Account[i].Add(w.Usage[i].Sum, w.Usage[i].Requests);
 
     // Feed synthetic counters through the production trend and forecast
     // calculations. Include two full cycles before the active one so the

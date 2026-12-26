@@ -1,7 +1,6 @@
 #include "ui.hpp"
 #include <array>
 #include <initializer_list>
-#include <numeric>
 #include <utility>
 
 namespace pulse::ui {
@@ -20,10 +19,14 @@ S limitName(int64_t minutes) {
     if (minutes == 10080) return L"每周额度";
     return minutes % 60 == 0 ? to_wstring(minutes / 60) + L" 小时额度" : to_wstring(minutes) + L" 分钟额度";
 }
-double axisStep(double maximum) {
-    for (double step : {1., 2., 2.5, 5., 10., 15., 20., 25., 30., 40., 50.})
-        if (maximum <= 4 * step) return step;
-    return std::ceil(maximum / 100) * 25;
+double dailyScale(const QuotaPeriod& period) {
+    const auto peak = *std::max_element(period.Values.begin(), period.Values.end());
+    return std::max(100., std::ceil(peak / 20) * 20);
+}
+S portions(const std::vector<double>& parts) {
+    S label;
+    for (double value : parts) label += (label.empty() ? L"" : L" + ") + burn(value);
+    return label;
 }
 
 // A single top-to-bottom cursor keeps layout, clipping and hit regions in
@@ -192,10 +195,11 @@ struct Pages {
             y += 18;
             if (week) {
                 y += 4;
-                c.text(left, y, 125, 16, L"本周已用 " + burn(week->Used), 12, Sub);
+                c.text(left, y, 125, 16, L"本周期已用 " + burn(week->Used), 12, Sub);
                 c.text(left + 125, y, inner - 125, 16, L"本周时间剩余 " + pct(week->Marker), 12, Sub, false, Right);
                 y += 23;
-                c.text(left, y, 113, 16, L"今日消耗 " + burn(week->Today), 12, Sub);
+                const QuotaPeriod recent(v.QuotaTrend, v.Date ? v.Date : LocalDate(now / 1000));
+                c.text(left, y, 113, 16, L"今日消耗 " + pct(recent.Values.back()), 12, Sub);
                 c.text(left + 113, y, inner - 113, 16, L"预计耗尽  " + outcome(*week), 12, week->Exhaust > 0 ? Amber : Text, false, Right);
                 y += 16;
             }
@@ -265,7 +269,110 @@ struct Pages {
             y += 68;
         }
     }
+    void tabs(double x, double w, Action action, int selected, std::initializer_list<const wchar_t*> labels) {
+        const double cell = (w - 4) / labels.size();
+        c.rect(x, y, w, 30, action == UsageTab ? Card : Base, 9);
+        int i = 0;
+        for (const auto* label : labels) {
+            const double start = x + 2 + cell * i;
+            const bool active = selected == i;
+            if (active) c.rect(start, y + 2, cell, 26, 0x273C5B, 8);
+            c.hit(start, y + 2, cell, 26, action, i, L"", L"", active ? None : 0x282F3C);
+            c.text(start, y + 2, cell, 26, label, action == UsageTab ? 13 : 12,
+                   active ? Blue : Sub, active, Center);
+            ++i;
+        }
+    }
+    static S folderName(const S& path) {
+        if (path.empty()) return L"未识别目录";
+        const auto pos = path.find_last_of(L"\\/");
+        return pos == S::npos || pos + 1 == path.size() ? path : path.substr(pos + 1);
+    }
+    void workspaces() {
+        const auto period = state.period;
+        const auto& all = v.Account[period];
+        const int64_t total = all.Sum.Total();
+        const auto ranking = v.RankedWorkspaces(period);
+        const auto share = [total](int64_t amount) { return total ? amount * 100. / total : 0.; };
+        const auto active = std::find_if(v.Workspaces.begin(), v.Workspaces.end(),
+                                         [](const Workspace& w) { return w.Current; });
+        begin();
+        c.icon(left, y + 7, 16, L"target", Blue);
+        c.text(left + 22, y, 114, 30, v.Manual ? L"锁定会话工作区" : L"当前工作区", 14, Text, true);
+        tabs(right - 154, 154, SwitchPeriod, period, {L"今日", L"本月", L"全部"});
+        y += 36;
+        if (active == v.Workspaces.end()) {
+            note(L"这条会话没有记录工作目录，无法确定当前工作区。", 12.5, Sub);
+        } else {
+            const auto& group = active->Usage[period];
+            const auto& t = group.Sum;
+            c.text(left, y, inner - 103, 20, folderName(active->Path), 13, Sub, true);
+            c.text(right - 103, y, 103, 20, L"占全部 " + pct(share(t.Total())), 12, Blue, true, Right);
+            tip(left, y, inner, 20, active->Path);
+            y += 21;
+            number(left, y, inner, 31, num(t.Total()), L"tokens", 21, 12, 6, 5);
+            y += 39;
+            mix({{t.Cached, Ink}, {t.Uncached(), uncached}, {t.Output, output}});
+            y += 12;
+            stat(0, 3, L"缓存读取", format(static_cast<double>(t.Cached)), L"", Ink, num(t.Cached));
+            stat(1, 3, L"未缓存输入", format(static_cast<double>(t.Uncached())), L"", uncached, num(t.Uncached()));
+            stat(2, 3, L"输出", format(static_cast<double>(t.Output)), L"", output,
+                 num(t.Output) + L"  ·  其中推理 " + num(t.Reason));
+            y += 45;
+            c.text(left, y, inner / 2, 19, num(group.Requests) + L" 次请求", 12, Sub);
+            c.text(left + inner / 2, y, inner / 2, 19, L"缓存命中率 " + pct(t.Hit()), 12, Sub, false, Right);
+            y += 19;
+        }
+        end();
+
+        begin();
+        heading(L"token", L"工作区排行", v.Current->KnownAccount() ?
+                L"本机同账号  ·  " + to_wstring(ranking.size()) + L" 项" : L"仅本会话", Dim);
+        y += 8;
+        item(L"全部合计", num(total) + L" tokens", Blue);
+        tip(left, y - rowHeight, inner, rowHeight, num(all.Requests) + L" 次请求\n缓存读取 " + num(all.Sum.Cached)
+            + L"\n未缓存输入 " + num(all.Sum.Uncached()) + L"\n输出 " + num(all.Sum.Output));
+        constexpr int perPage = 8;
+        const int count = static_cast<int>(ranking.size()), pages = (count + perPage - 1) / perPage;
+        const int page = std::clamp(state.workspacePage, 0, std::max(0, pages - 1));
+        if (pages > 1) {
+            y += 4;
+            c.text(left, y, 140, 24, L"第 " + to_wstring(page + 1) + L" / " + to_wstring(pages) + L" 页", 12, Dim);
+            for (int delta : {-1, 1}) {
+                const double x = right - (delta < 0 ? 122 : 58);
+                const int to = page + delta;
+                const bool enabled = to >= 0 && to < pages;
+                if (enabled) c.hit(x, y, 58, 24, WorkspacePage, to);
+                c.text(x, y, 58, 24, delta < 0 ? L"上一页" : L"下一页", 12, enabled ? Blue : Dim, true, Center);
+            }
+            y += 24;
+        }
+        div(7);
+        if (!count) note(L"所选时段没有用量记录。");
+        for (int i = page * perPage; i < std::min(count, (page + 1) * perPage); ++i) {
+            const auto& row = *ranking[i];
+            const auto& usage = row.Usage[period];
+            const int64_t amount = usage.Sum.Total();
+            const Color color = row.Current ? Blue : Text;
+            const S label = folderName(row.Path);
+            c.text(left, y, 25, 21, to_wstring(i + 1), 12, row.Current ? Blue : Dim, true);
+            c.text(left + 25, y, inner - 153, 21, label, 13, color, true);
+            c.text(right - 126, y, 70, 21, format(static_cast<double>(amount)), 12.5, color, true, Right);
+            c.text(right - 55, y, 55, 21, pct(share(amount)), 12, row.Current ? Blue : Sub, false, Right);
+            c.bar(left + 25, y + 26, inner - 25, 4, share(amount), row.Current ? Ink : 0x7489AB);
+            tip(left, y, inner, 35, (row.Path.empty() ? label : row.Path) + L"\n" +
+                num(amount) + L" tokens  ·  " + num(usage.Requests) + L" 次请求");
+            y += 41;
+        }
+        if (v.Current->KnownAccount())
+            note(L"按会话启动目录汇总，含归档和命令行。子代理优先计入父会话。悬停查看路径和请求数。");
+        else note(L"缺少账号标识，仅统计本会话。");
+        end();
+    }
     void usage(const Log& log) {
+        tabs(0, width, UsageTab, state.workspaces ? 1 : 0, {L"本会话", L"工作区统计"});
+        y += 38;
+        if (state.workspaces) { workspaces(); return; }
         const auto& t = log.Sum;
         begin();
         heading(L"token", L"本会话", format(static_cast<double>(t.Total())) + L" tokens", Blue, 14, true);
@@ -344,28 +451,18 @@ struct Pages {
         end();
     }
 
-    void trendPlot(int start, int today) {
-        std::array<int,7> dates{};
-        std::array<double,7> values{};
+    void trendPlot(const QuotaPeriod& period, int today) {
+        const auto& dates = period.Dates;
+        const auto& values = period.Values;
         std::array<Point,7> points{};
-        int count = 0;
-        bool split = false;
-        for (int i = 0; i < 7; ++i) {
-            dates[i] = ShiftDate(start, i);
-            auto it = v.QuotaTrend.find(dates[i]);
-            if (it == v.QuotaTrend.end() || it->second.empty()) { values[i] = -1; continue; }
-            values[i] = std::accumulate(it->second.begin(), it->second.end(), 0.);
-            split |= it->second.size() > 1;
-            ++count;
-        }
-        if (!count) {
+        if (!period.Count) {
             c.text(left, y + 15, inner, 17, L"这 7 天暂无额度记录", 13, Dim);
             y += 42;
             return;
         }
 
         constexpr double offset = 45, spacing = 38.5, top = 14, baseline = 112, chartHeight = 158;
-        const double step = axisStep(*std::max_element(values.begin(), values.end()));
+        const double step = dailyScale(period) / 4;
         for (int i = 0; i <= 4; ++i) {
             double level = y + baseline - i * (baseline - top) / 4;
             c.text(left - 2, level - 8.5, 35, 17, pct(step * i), 12, Dim, false, Right);
@@ -396,28 +493,27 @@ struct Pages {
             S detail = to_wstring(d / 10000) + L" 年 " + dayLabel(d) + L"  ·  " + (known ? burn(values[i]) : L"暂无记录");
             if (known) {
                 const auto& parts = v.QuotaTrend.at(d);
-                if (parts.size() > 1) {
-                    detail += L"\n分段消耗  ";
-                    for (size_t j = 0; j < parts.size(); ++j) detail += (j ? L" + " : L"") + burn(parts[j]);
-                }
+                if (parts.size() > 1) detail += L"\n分段消耗  " + portions(parts);
                 if (current) c.ellipse(cx - 7.5, cy - 7.5, 15, 15, 0x405598FF);
                 c.ellipse(cx - 3.5, cy - 3.5, 7, 7, current ? Blue : Ink, Card, 1.5);
             }
             c.text(cx - 19, y + baseline + 8, 38, 16, current ? L"今天" : day(d) + L"日", 12, current ? Blue : Dim, current, Center);
-            c.text(cx - 19, y + baseline + 26, 38, 16, known ? burn(values[i]) : L"—",
-                   12, !known ? Dim : current ? Blue : Text, known, Center);
+            const S label = pct(values[i]);
+            c.text(cx - 19, y + baseline + 26, 38, 16, label,
+                   std::min(12., 12. * 37 / std::max(1., measure(label, 12, known))),
+                   !known ? Dim : current ? Blue : Text, known, Center);
             c.hit(cx - spacing / 2, y, spacing, chartHeight, Noop, 0, detail, L"", 0x105598FF);
         }
         y += chartHeight;
-        if (count < 7 || split) {
+        if (period.Count < 7 || period.Split) {
             y += 7;
-            if (count < 7) c.text(left, y, 124, 16, L"— 暂无记录", 12, Dim);
-            c.text(left + 126, y, inner - 126, 16, split ? L"重置日分段合计" :
-                   L"已记录 " + to_wstring(count) + L" / 7 天", 12, Dim, false, Right);
+            if (period.Count < 7) c.text(left, y, 124, 16, L"— 暂无记录", 12, Dim);
+            c.text(left + 126, y, inner - 126, 16, period.Split ? L"重置日分段合计" :
+                   L"已记录 " + to_wstring(period.Count) + L" / 7 天", 12, Dim, false, Right);
             y += 16;
         }
     }
-    void trendSection() {
+    void trendSection(const QuotaPeriod& period, int today) {
         const bool open = state.trend;
         c.rect(left, y, inner, 31, 0x272B33, 8);
         c.hit(left, y, inner, 31, ToggleTrend, 0, L"", L"", 0x303846);
@@ -428,9 +524,7 @@ struct Pages {
         y += 31;
         if (!open) return;
         y += 10;
-        const int today = v.Date ? v.Date : LocalDate(now / 1000);
-        const int start = Week::FirstDay(today, state.previous);
-        const int finish = ShiftDate(start, 6);
+        const int start = period.Dates.front(), finish = period.Dates.back();
         c.rect(left, y, 112, 28, Base, 9);
         for (int i = 0; i < 2; ++i) {
             bool chosen = state.previous == (i == 1);
@@ -442,29 +536,40 @@ struct Pages {
         c.text(left + 115, y, inner - 115, 28, month(start) + L"/" + day(start) + L" – " +
                month(finish) + L"/" + day(finish), 12, Dim, false, Right);
         y += 34;
-        trendPlot(start, today);
+        trendPlot(period, today);
     }
 
     void quotaDetails() {
         quotaCard();
         begin();
-        heading(L"cal", L"每日额度消耗", L"占周额度比例", Dim);
+        const int today = v.Date ? v.Date : LocalDate(now / 1000);
+        const QuotaPeriod period(v.QuotaTrend, today, state.trend && state.previous);
+        const double scale = dailyScale(period);
+        heading(L"cal", L"每日额度消耗", scale > 100 ? L"满格 " + pct(scale) : L"占周额度比例", Dim);
         y += 10;
-        trendSection();
-        if (v.Forecast) {
-            const auto& week = *v.Forecast;
+        trendSection(period, today);
+        if (period.Count) {
             div(9);
-            for (auto it = week.Daily.rbegin(); it != week.Daily.rend(); ++it) {
-                item(it->first == v.Date ? L"今天" : dayLabel(it->first), burn(it->second));
-                c.bar(left, y + 3, inner, 5, it->second, it->second > 100. / 7 ? Amber : Ink);
-                y += 16;
+            for (int i = 6; i >= 0; --i) {
+                const int date = period.Dates[i];
+                const double value = period.Values[i];
+                S label = date == today ? L"今天" : dayLabel(date);
+                if (value < 0) item(label, L"—", Dim);
+                else {
+                    const auto& parts = v.QuotaTrend.at(date);
+                    if (parts.size() > 1) label += L"  ·  " + portions(parts);
+                    item(label, pct(value));
+                    c.bar(left, y + 3, inner, 5, value * 100 / scale, value > 100. / 7 ? Amber : Ink);
+                    y += 16;
+                }
+                if (i == 6) {
+                    item(L"日均消耗  ·  " + to_wstring(period.Count) + L" 天有记录", pct(period.Mean), Blue);
+                    div(6);
+                }
             }
-            item(L"日均消耗", burn(week.Rate));
             y += 8;
-            note(L"柱状明细按本轮重置周期统计。账号额度条上的黄色虚线表示本周剩余时间。");
-            y += 6;
-            note(L"日均按最近 24 小时估算。记录不足 2 小时或超过 3 小时未更新时暂停预测。");
-        }
+            note(L"按本地日期汇总周额度增量。重置日合计各段，日均只计有记录的日期，含已记录的 0%。");
+        } else if (!state.trend) note(L"近 7 天暂无额度记录。");
         end();
         begin();
         heading(L"clock", L"重置时间", L"本地时间");
@@ -476,14 +581,18 @@ struct Pages {
         }
         y += 10;
         note(L"显示同账号最近一次 Codex 额度快照。窗口到期后等待下一次上报，不自动推算为满额。缺少额度数据时显示「-」。");
+        y += 6;
+        note(L"预计耗尽按本机同账号本周期最近 24 小时内的消耗速度推算。记录不足 2 小时或超过 3 小时未更新时暂停预测。");
         end();
         begin();
-        heading(L"token", L"本机账号总量", L"全部对话", Dim);
+        const bool identified = v.Current->KnownAccount();
+        heading(L"token", identified ? L"本机账号总量" : L"本机用量", identified ? L"全部对话" : L"仅本会话", Dim);
         div();
-        item(L"今日", num(v.AccountToday.Total()) + L" tokens");
-        item(L"本月", num(v.AccountMonth.Total()) + L" tokens");
+        item(L"今日", num(v.Account[UsageToday].Sum.Total()) + L" tokens");
+        item(L"本月", num(v.Account[UsageMonth].Sum.Total()) + L" tokens");
         y += 8;
-        note(L"含本机同账号的其他对话、归档、命令行和子任务。与单条对话的用量分开统计。");
+        note(identified ? L"含本机同账号的其他对话、归档、命令行和子任务。与单条对话的用量分开统计。" :
+             L"缺少账号标识，仅统计本会话。");
         end();
     }
     void setting(Action action, const S& label, const S& value, const S& hint) {
@@ -522,7 +631,7 @@ struct Pages {
         setting(ExitApp, L"退出 Codex Pulse", L"", L"关闭面板并退出后台进程");
         end();
         begin();
-        heading(L"info", L"本机统计", L"v3.0.0", Dim);
+        heading(L"info", L"本机统计", L"v3.0.2", Dim);
         div();
         note(L"根据本机 Codex 桌面日志中的窗口和对话编号匹配会话记录。不读取凭据，不向网络发送数据。", 12.5, Sub);
         y += 10;

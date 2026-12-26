@@ -72,6 +72,7 @@ std::optional<int64_t> timestamp(string_view s) {
 wstring accountKey(Node p) {
     auto key = json::utf8(p.findLiteral("\"creator_account_id\"").str() + L"|" +
                           p.findLiteral("\"creator_user_id\"").str());
+    if (key == "|") return {};
     unsigned char digest[32]{};
     const auto status = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
         reinterpret_cast<PUCHAR>(key.data()), static_cast<ULONG>(key.size()), digest, sizeof(digest));
@@ -96,7 +97,47 @@ wstring label(const wstring& title, const wstring& model, const wstring& id) {
     return !title.empty() ? title : (model.empty() ? L"Codex" : model) + L" · " + id.substr(0, 8);
 }
 
+// Normalize the recorded path lexically. Do not open project folders or
+// resolve links, mapped drives or network shares on every refresh.
+wstring directory(wstring path) {
+    if (path.empty() || path.find(L'\0') != wstring::npos) return {};
+    if (path.front() == L'/' && path.compare(0, 2, L"//") != 0) {
+        while (path.size() > 1 && path.back() == L'/') path.pop_back();
+        return path;
+    }
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    if (path.compare(0, 4, L"\\\\?\\") == 0) {
+        path.erase(0, 4);
+        if (_wcsnicmp(path.c_str(), L"UNC\\", 4) == 0) path.replace(0, 4, L"\\\\");
+    }
+    const fs::path p(path);
+    if (!p.is_absolute()) return {};
+    auto normalized = p.lexically_normal();
+    if (!normalized.has_filename() && normalized.has_relative_path())
+        normalized = normalized.parent_path();
+    return normalized.native();
+}
+
+struct DirectoryLess {
+    bool operator()(std::wstring_view a, std::wstring_view b) const {
+        if (a.empty() || b.empty() || a.front() == L'/' || b.front() == L'/') return a < b;
+        return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(),
+                                    static_cast<int>(b.size()), TRUE) == CSTR_LESS_THAN;
+    }
+};
+
 } // namespace
+
+std::vector<const Workspace*> View::RankedWorkspaces(UsagePeriod period) const {
+    std::vector<const Workspace*> rows;
+    for (const auto& w : Workspaces)
+        if (w.Usage[period].Requests) rows.push_back(&w);
+    std::sort(rows.begin(), rows.end(), [period](auto a, auto b) {
+        const auto x = a->Usage[period].Sum.Total(), y = b->Usage[period].Sum.Total();
+        return x == y ? a->Path < b->Path : x > y;
+    });
+    return rows;
+}
 
 wstring View::Scope() const {
     return Manual ? L"已锁定会话" : !Desktop ? L"最近活动" : Current ? L"当前对话" : L"等待当前对话";
@@ -115,7 +156,7 @@ std::shared_ptr<Log> Log::Snapshot() const {
     // Only the foreground conversation crosses to the UI. Keep the reader's
     // dedup index, weekly history and dispatch graph off the UI thread.
     auto s = std::make_shared<Log>();
-    s->FilePath = FilePath; s->Id = Id; s->Account = Account;
+    s->FilePath = FilePath; s->Id = Id; s->Account = Account; s->Directory = Directory;
     s->Model = Model; s->Title = Title; s->Effort = Effort;
     s->Archived = Archived; s->Child = Child; s->Cli = Cli; s->Running = Running;
     s->Offset = Offset; s->At = At; s->Context = Context; s->Window = Window;
@@ -249,6 +290,10 @@ void Log::Line(string_view bytes) {
         if (!Account.empty()) return;
         Account = accountKey(p);
         Id = p["id"].str();
+        // '?' is outside the Base64 alphabet of account hashes. An unknown
+        // account must never put unrelated sessions in a common bucket.
+        if (Account.empty()) Account = L"?" + (Id.empty() ? FilePath : Id);
+        Directory = directory(p["cwd"].str());
         auto source = p["source"].raw();
         auto sub = p.findLiteral("\"thread_source\"").raw();
         Child = (!sub.empty() && sub != "user" && sub != "agent_created_thread") ||
@@ -263,6 +308,7 @@ void Log::Line(string_view bytes) {
     }
     if (type == "turn_context") {
         if (!Belongs(p["turn_id"].str())) return;
+        if (Directory.empty()) Directory = directory(p["cwd"].str());
         ModelChoice choice(p["model"].str(), p["effort"].str());
         Route.Configure(choice, true);
         Identify(choice.Model);
@@ -390,7 +436,7 @@ void Log::Line(string_view bytes) {
             l.Values.push_back(x);
             if (x.Minutes == 10080 && x.Reset > 0) Weekly.push_back({at/1000, x.Reset, 100 - x.Remaining});
         }
-        if (!l.Values.empty()) Quota = std::move(l);
+        if (!l.Values.empty() && (!Quota || at >= Quota->At)) Quota = std::move(l);
     }
     auto info = p["info"];
     if (info.object()) {
@@ -535,7 +581,7 @@ void enumerate(const wstring& path, Visitor& visit, int& errors) {
     if (GetLastError() != ERROR_NO_MORE_FILES) ++errors;
 }
 
-// A short-lived open-addressed index for the month's account-wide union.
+// A short-lived open-addressed index for the account-wide union.
 // The strings remain in their owning rollout. No extra copies or hash-only
 // approximations, including for opaque response IDs that are not GUIDs.
 class ResponseIds {
@@ -556,6 +602,71 @@ public:
         return true;
     }
 };
+
+// Account-scoped thread lookup, including archived parents. If a link is
+// missing, retain the highest known directory on this branch.
+using Threads = std::unordered_map<std::wstring_view, const Log*>;
+const wstring& workspaceFor(const Log& log, const Threads& threads) {
+    auto owner = &log;
+    auto current = &log;
+    for (size_t depth = 0; current->Child && !current->ParentId.empty(); ++depth) {
+        if (depth >= threads.size()) return log.Directory; // malformed cycle
+        auto it = threads.find(current->ParentId);
+        if (it == threads.end()) break;
+        current = it->second;
+        if (!current->Directory.empty()) owner = current;
+    }
+    return owner->Directory;
+}
+
+void workspaceTotals(View& v, const std::vector<const Log*>& entries, size_t count,
+                     int64_t today, int64_t tomorrow, int64_t month) {
+    Threads threads;
+    for (auto log : entries) {
+        if (log->Id.empty()) continue;
+        auto [it, inserted] = threads.emplace(log->Id, log);
+        if (!inserted && (it->second->Directory.empty() ||
+            (it->second->Archived && !log->Archived && !log->Directory.empty()))) it->second = log;
+    }
+    std::map<std::wstring_view, size_t, DirectoryLess> index;
+    auto group = [&](const wstring& path) {
+        auto [it, inserted] = index.emplace(path, v.Workspaces.size());
+        if (inserted) v.Workspaces.push_back({path});
+        return it->second;
+    };
+    auto preferred = [&](const Log* log) {
+        const auto where = threads.find(log->Id);
+        return where == threads.end() ? log : where->second;
+    };
+    const auto& active = workspaceFor(*preferred(v.Current.get()), threads);
+    if (!active.empty()) {
+        const auto current = group(active);
+        v.Workspaces[current].Current = true;
+    }
+
+    // Deduplicate once across the account before assigning responses to
+    // workspaces. Prefer attributed main logs over child/history copies.
+    using Source = std::pair<const Log*, size_t>;
+    std::array<std::vector<Source>, 3> sources;
+    for (auto log : entries) {
+        if (log->Samples.empty()) continue;
+        const auto* owner = preferred(log);
+        const auto& path = workspaceFor(*owner, threads);
+        sources[path.empty() ? 2 : owner->Child ? 1 : 0].emplace_back(log, group(path));
+    }
+    ResponseIds ids(count);
+    for (const auto& batch : sources) for (auto [log, indexInView] : batch) {
+        auto& usage = v.Workspaces[indexInView].Usage;
+        for (const auto& s : log->Samples) {
+            if (s.At >= tomorrow || !ids.add(s)) continue;
+            usage[UsageAll].Add(s.T);
+            if (s.At >= month) usage[UsageMonth].Add(s.T);
+            if (s.At >= today) usage[UsageToday].Add(s.T);
+        }
+    }
+    for (const auto& w : v.Workspaces) for (int i = 0; i < UsagePeriods; ++i)
+        v.Account[i].Add(w.Usage[i].Sum, w.Usage[i].Requests);
+}
 
 } // namespace
 
@@ -721,7 +832,8 @@ View Catalog::Read(wstring selected, int64_t nowMs, std::optional<wstring> route
     }
     const Log* chosen = nullptr;
     for (auto l : chats) {
-        if (l->Account != account || l->Cli || (visited && !ranks.count(l->Id))) continue;
+        if (l->Account != account || (account.empty() && l != (visible ? visible : recent)) ||
+            l->Cli || (visited && !ranks.count(l->Id))) continue;
         v.Choices.push_back({l->Title, l->Id, l->Model, l->At, l->Sum, l->Completed});
         if (!selected.empty() && l->Id == selected) chosen = l;
     }
@@ -760,26 +872,19 @@ View Catalog::Read(wstring selected, int64_t nowMs, std::optional<wstring> route
 
     size_t count = 0, readings = 0;
     const auto since = LocalMidnight(Week::FirstDay(v.Date, true)) - 7 * 86400LL - 60;
-    for (auto l : entries) if (l->Account == account) {
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+        [&](auto l) { return l->Account != account || (account.empty() && l != resolved); }), entries.end());
+    for (auto l : entries) {
         if (l->Quota && (!v.Quota || l->Quota->At > v.Quota->At)) v.Quota = l->Quota;
-        if (l->At >= month) count += l->Samples.size();
+        count += l->Samples.size();
         if (l->At >= since * 1000) readings += l->Weekly.size();
     }
+    workspaceTotals(v, entries, count, today, tomorrow, month);
     const auto now = nowMs / 1000;
     std::vector<Reading> history;
     history.reserve(readings);
-    {
-        ResponseIds ids(count);
-        for (auto l : entries) if (l->Account == account) {
-            if (l->At >= month) for (const auto& s : l->Samples) {
-                if (s.At < month || s.At >= tomorrow || !ids.add(s)) continue;
-                if (s.At >= today) v.AccountToday.Add(s.T);
-                v.AccountMonth.Add(s.T);
-            }
-            if (l->At >= since * 1000) for (const auto& p : l->Weekly)
-                if (p.At >= since && p.At <= now) history.push_back(p);
-        }
-    }
+    for (auto l : entries) if (l->At >= since * 1000) for (const auto& p : l->Weekly)
+        if (p.At >= since && p.At <= now) history.push_back(p);
     if (!history.empty()) v.QuotaTrend = Week::Trend(history, now);
     if (v.Quota) for (const auto& limit : v.Quota->Values) {
         if (limit.Minutes == 10080) {

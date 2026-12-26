@@ -34,7 +34,8 @@ void Forecast() {
     old.Reset -= day * 7;
     const std::vector<Reading> history{old, last, first, mid, mid, last};
     auto w = Week::Build(history, quota, now);
-    Check(w && w->Today == 10 && w->Rate == 20 && w->Marker == 71 &&
+    Check(w && QuotaPeriod(Week::Trend(history, now), LocalDate(now)).Values.back() == 10 &&
+          w->Rate == 20 && w->Marker == 71 &&
           w->Exhaust == now + 302400 && w->Span == day, "pace, ETA, jitter and duplicates");
     for (int i = 0; i < 100; ++i) {
         auto t = quota.Reset - 7 * day + i * 6048;
@@ -81,6 +82,22 @@ void Trend() {
     Check(Week::Trend({{reset + 3601, next, 8}}, next).empty(), "late standalone baseline");
     Check(Week::Trend({{reset + 3601, next, 8}, {reset + 4000, next + 60, 7}}, next)
           .at(20260101) == std::vector<double>{0}, "second reading establishes zero");
+    Check(Week::Trend({{reset + 3601, next, 8}, {reset + 3601, next, 9}}, next).empty(),
+          "duplicates in same second do not validate a late baseline");
+    Check(Week::Trend({{reset + 65, next - 60, 4}, {reset + 66, next + 60, 4}}, next)
+          .at(20260101) == std::vector<double>{4}, "two-sided reset jitter");
+    const QuotaPeriod gaps(days, 20260104);
+    Check(gaps.Count == 4 && gaps.Mean == 4.5 && gaps.Values[5] < 0 && gaps.Values[4] == 0,
+          "unknown days excluded and measured zeros included");
+    const TrendDays split{{20261220,{81}}, {20261221,{40}}, {20261222,{8}},
+                         {20261223,{22}}, {20261224,{10,20}}, {20261225,{0,15}}, {20261226,{14,65}}};
+    const QuotaPeriod recent(split, 20261226), previous(split, 20261226, true), empty({},20261226);
+    Check(recent.Count == 7 && recent.Split && recent.Values.back() == 79 && recent.Mean == 275. / 7,
+          "reset-day total and seven observed days, independent of forecast velocity");
+    Check(previous.Count == 1 && previous.Mean == 81 && previous.Dates[6] == 20261220 &&
+          empty.Mean < 0 && empty.Count == 0, "previous calendar week and absent observations");
+    Check(QuotaPeriod({{20261226,{75,60}}}, 20261226).Mean == 135,
+          "a real reset-day sum can exceed 100 percent");
 }
 } // namespace
 

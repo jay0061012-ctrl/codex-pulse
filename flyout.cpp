@@ -179,12 +179,13 @@ double quotaPeek(Canvas& c,const View& v,int64_t now){
     y+=6;
     if(week){
         auto burn=[](double p)->S{return p<0?L"-":pct(p);};
-        c.text(pad,y,span/2,16,L"本周已用 "+burn(week->Used),12,Sub);
+        c.text(pad,y,span/2,16,L"本周期已用 "+burn(week->Used),12,Sub);
         c.text(pad+span/2,y,span/2,16,L"本周时间剩余 "+pct(week->Marker),12,Sub,false,Right);
         y+=16;
         c.rect(pad,y+11,span,1,Edge);y+=23;
-        third(c,y,0,L"今日消耗",burn(week->Today));
-        third(c,y,1,L"日均速度",burn(week->Rate));
+        const QuotaPeriod recent(v.QuotaTrend,v.Date?v.Date:LocalDate(now/1000));
+        third(c,y,0,L"今日消耗",pct(recent.Values.back()));
+        third(c,y,1,L"近 7 天日均",pct(recent.Mean));
         third(c,y,2,L"每日预算",L"14.3%");
         y+=49;
         data(c,y,L"预计耗尽",outcome(*week),week->Exhaust>0?Amber:Text);y+=28;

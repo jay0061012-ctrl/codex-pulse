@@ -150,9 +150,10 @@ void Dock::CopyGeometry(const Dock& source) {
 }
 
 int Dock::Available(double dpi) const {
+    if (!(dpi > 0)) return 0;
     if (!Picker && !LastIcon) return static_cast<int>((Right - Left) / dpi);
     int pitch = static_cast<int>(std::floor(((LastIcon - Left)/dpi - 1) / 3.5));
-    return 4*std::clamp(pitch, 8, 26) + 2;
+    return pitch < 8 ? 0 : 4*std::min(pitch, 26) + 2;
 }
 
 int Dock::StripX(int width, int pitch, double dpi) const {
@@ -424,6 +425,16 @@ bool DockPixels::Find(Dock& probe, double dpi) const {
                     const int right = a + b - plus + px(22*scale);
                     const int left = plus - px(22*scale);
                     if (left < -2 || right > width_ + 2 || right - left < 300*scale) continue;
+                    // A compact pill has the same lower edge and '+' as a
+                    // full composer. Check its empty left inset above the
+                    // button row before treating any other glyph as a label.
+                    const int inset = plus - px(14*scale);
+                    int above = 0;
+                    for (int dy : {29, 32, 35}) {
+                        const int value = At(inset, center - px(dy*scale));
+                        if (value >= 0 && std::abs(value - shade) <= 8) ++above;
+                    }
+                    if (above < 2) continue;
                     // Exclude the permission selector and microphone/send.
                     const int safeLeft = plus + px(92*scale);
                     probe.MeasuredLeft = safeLeft;

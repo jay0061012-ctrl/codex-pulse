@@ -55,7 +55,7 @@ bool InTarget(HWND hwnd,const Target& target) {
 
 struct Fix {
     Dock geometry;
-    RECT button;
+    ComposerLayout layout;
     PickerHistory::Reading sample;
     int64_t at;
     std::optional<PickerHistory::Reading> manual;
@@ -95,7 +95,7 @@ class Selector {
     ComPtr<IUIAutomationTreeWalker> walker_;
     ComPtr<IUIAutomationCondition> controls_;
     ComPtr<IUIAutomationCacheRequest> request_;
-    Element button_, body_, access_;
+    Element button_, body_, access_, editor_;
     RECT prior_{}, lastFrame_{};
     SelectorMotion motion_;
     int64_t checkRow_ = 0;
@@ -144,7 +144,7 @@ class Selector {
         if(!automation_||(!fresh&&!watching)||!InTarget(GetForegroundWindow(),target)){
             resetIntent();return false;
         }
-        if(fresh)picker_=previous->button;
+        if(fresh)picker_=previous->layout.picker;
         if(watching&&!gesture_.selected&&(GetAsyncKeyState(VK_ESCAPE)&0x8000)){
             resetIntent();return false;
         }
@@ -264,12 +264,13 @@ public:
         button_.Reset();
         body_.Reset();
         access_.Reset();
+        editor_.Reset();
         prior_ = {};
         checkRow_ = 0;
         motion_.Reset();
     }
 
-    bool Bind(const Target& target, bool& composer, int& visible) {
+    bool Bind(const Target& target, bool& composer, int& visible, ComposerLayout& unbound) {
         if (button_) return true;
         if (!automation_) Initialize();
         Element root;
@@ -287,6 +288,7 @@ public:
         Check(all->get_Length(&count));
         RECT model{};
         std::vector<std::pair<RECT, Element>> neighbors;
+        std::vector<std::pair<Element, Element>> editors;
         for (int i = 0; i < count; ++i) {
             Element item;
             Check(all->GetElement(i, &item));
@@ -302,7 +304,12 @@ public:
             Check(item->get_CachedControlType(&type));
             Check(item->get_CachedClassName(&style.value));
             if (type == UIA_EditControlTypeId) {
-                if (style.contains(L"ProseMirror") && ComposerParent(item)) composer = true;
+                if (style.contains(L"ProseMirror")) {
+                    if (auto parent = ComposerParent(item)) {
+                        composer = true;
+                        editors.emplace_back(item, std::move(parent));
+                    }
+                }
                 continue;
             }
             ++visible;
@@ -316,6 +323,17 @@ public:
             model = r;
             body_ = std::move(parent);
             button_ = std::move(item);
+        }
+        for (const auto& [edit, parent] : editors) {
+            if (!button_) {
+                const RECT body = Bounds(parent);
+                if (!Nonempty(unbound.body) || body.bottom > unbound.body.bottom)
+                    unbound = {body, Bounds(edit), {}};
+                continue;
+            }
+            BOOL same = FALSE;
+            Check(automation_->CompareElements(parent.Get(), body_.Get(), &same));
+            if (same) { editor_ = edit; break; }
         }
         if (!button_) return false;
 
@@ -351,6 +369,9 @@ public:
         }
 
         const RECT row = Bounds(body_);
+        // The same button can survive a switch to the single-line prompt.
+        // Recheck the editor on each row sample without fetching its text.
+        const ComposerLayout layout{row, editor_ ? Bounds(editor_) : RECT{}, model};
         RECT access{};
         if (access_ && FAILED(access_->get_CurrentBoundingRectangle(&access))) access_.Reset();
         auto geometry = ModelTracker::Measure(model, row, access_ ? &access : nullptr,
@@ -369,7 +390,8 @@ public:
         RECT frame{};
         if (!GetWindowRect(target.window, &frame) || !Overlaps(frame, model))
             throw Unavailable{};
-        if (!motion_.Accept(previous ? &previous->geometry : nullptr, *geometry,
+        if (layout.Place(*geometry, target.dpi) &&
+            !motion_.Accept(previous ? &previous->geometry : nullptr, *geometry,
                             !EqualRect(&frame, &lastFrame_), target.dpi, now))
             return SelectorMotion::ConfirmMs;
 
@@ -384,18 +406,52 @@ public:
         checkRow_ = now + 150;
         notify = moved || previous->geometry.Left != geometry->Left ||
                  previous->geometry.ComposerRight != geometry->ComposerRight ||
+                 !EqualRect(&layout.editor, &previous->layout.editor) ||
+                 !EqualRect(&layout.body, &previous->layout.body) ||
                  now - previous->at >= 450 || !choice.Same(previous->sample.Choice);
         const auto wall=UnixMs();
         auto manual=gesture_.match(choice,wall);
         if(!manual&&previous&&previous->manual&&
            (choice.Model.empty()||choice.Same(previous->manual->Choice)||
             partialEffort(choice,previous->manual->Choice)))manual=previous->manual;
-        result = std::make_shared<Fix>(Fix{*geometry, model, {wall, std::move(choice)}, now, std::move(manual)});
+        result = std::make_shared<Fix>(Fix{*geometry, layout, {wall, std::move(choice)}, now, std::move(manual)});
         return interacting?10:ModelTracker::PollDelay(active, fast || notify);
     }
 };
 
 } // namespace
+
+bool ComposerLayout::CanProbe(double dpi) const {
+    // Pixel fallback is only meaningful below a verified editor. In a
+    // one-line prompt the '+' and send glyphs flank the editable text.
+    return dpi > 0 && !Nonempty(picker) && Nonempty(editor) && Overlaps(editor, body) &&
+           body.bottom - editor.bottom >= 32 * dpi;
+}
+
+std::optional<InlineSlot> ComposerLayout::Place(const Dock& dock, double dpi) const {
+    if (!Nonempty(body) || !(dpi > 0)) return {};
+    const bool bound = Nonempty(picker);
+    if (!bound && !CanProbe(dpi)) return {};
+    if (bound && (!Overlaps(picker, body) || dock.ModelMid < picker.top || dock.ModelMid >= picker.bottom))
+        return {};
+    // Even if accessibility temporarily omits the editor, never use a
+    // body with only enough height for the picker and its own padding.
+    if (bound && !Nonempty(editor) && picker.top - body.top < picker.bottom - picker.top) return {};
+    const int gap = dock.Available(dpi);
+    if (gap < 34) return {};
+    const int pitch = std::min(26, (gap - 2) / 4);
+    const int raw = int(std::ceil((pitch * 4 + 2) * dpi));
+    const int trim = int(std::nearbyint(std::max(0., (raw - (3 * pitch + 20) * dpi) / 2)));
+    const int half = int(std::nearbyint(16 * dpi));
+    const int w = raw - 2 * trim;
+    int x = dock.StripX(raw, pitch, dpi) + trim;
+    if (bound) x = std::min(x, int(picker.left) - w);
+    const RECT strip{x, dock.ModelMid - half, x + w, dock.ModelMid + half};
+    if (strip.left < body.left || strip.top < body.top || strip.bottom > body.bottom ||
+        strip.right > body.right || strip.left < dock.Left || strip.right > dock.Picker) return {};
+    if (Nonempty(editor) && (!Overlaps(editor, body) || strip.top < editor.bottom)) return {};
+    return InlineSlot{strip, pitch};
+}
 
 bool ComposerPresence::Observe(bool present, int visibleButtons, int64_t now) {
     const bool old = Visible;
@@ -448,6 +504,8 @@ struct ModelTracker::State {
     std::shared_ptr<const Target> target;
     std::shared_ptr<const Fix> latest;
     ComposerPresence composer;
+    ComposerLayout unbound;
+    int64_t unboundAt = 0;
 
     State(HWND window, UINT message) : notifyWindow(window), notifyMessage(message) {}
 
@@ -496,14 +554,21 @@ struct ModelTracker::State {
                 if(interacting&&selector.HoldRebind()){delay=12;continue;}
                 bool present = false;
                 int visible = 0;
-                if (!selector.Bind(*item, present, visible)) {
+                ComposerLayout observed;
+                if (!selector.Bind(*item, present, visible, observed)) {
                     selector.Forget();
                     lock.lock();
                     if (item != target || stopped) continue;
-                    if (composer.Observe(present, visible, Tick())) {
-                        if (!present) latest.reset();
-                        Notify();
+                    const auto now = Tick();
+                    bool notify = composer.Observe(present, visible, now);
+                    if (present || !composer.Visible) {
+                        notify = notify || latest || !EqualRect(&unbound.body, &observed.body) ||
+                                 !EqualRect(&unbound.editor, &observed.editor);
+                        latest.reset();
+                        unbound = observed;
+                        unboundAt = now;
                     }
+                    if (notify) Notify();
                     delay = interacting ? 12 : composer.Visible ? 125 : 320;
                     continue;
                 }
@@ -514,6 +579,7 @@ struct ModelTracker::State {
                 lock.lock();
                 if (item != target || stopped) continue;
                 latest = std::move(result);
+                unbound = {};
                 if (composer.Observe(true, 0, latest->at) || notify) {
                     fastUntil = latest->at + 360;
                     Notify();
@@ -562,7 +628,8 @@ void ModelTracker::Wake() {
 }
 
 std::shared_ptr<const Dock> ModelTracker::Follow(HWND window, DWORD pid, double dpi,
-                                                  bool native, bool active) {
+                                                  bool native, bool active, ComposerLayout* layout) {
+    if (layout) *layout = {};
     auto& s = *state_;
     std::lock_guard lock(s.mutex);
     if (s.stopped) return {};
@@ -581,6 +648,7 @@ std::shared_ptr<const Dock> ModelTracker::Follow(HWND window, DWORD pid, double 
         s.target = std::make_shared<Target>(Target{window, pid, dpi, native});
         s.latest.reset();
         s.composer = {};
+        s.unbound = {};
         s.Signal();
         return {};
     }
@@ -588,7 +656,14 @@ std::shared_ptr<const Dock> ModelTracker::Follow(HWND window, DWORD pid, double 
         s.boostUntil = Tick() + 460;
         s.Signal();
     }
-    if (!s.latest || Tick() - s.latest->at >= 450) return {};
+    if (!s.composer.Visible) return {};
+    const auto now = Tick();
+    if (!s.latest) {
+        if (layout && now - s.unboundAt < 450) *layout = s.unbound;
+        return {};
+    }
+    if (now - s.latest->at >= 450) return {};
+    if (layout) *layout = s.latest->layout;
     return std::shared_ptr<const Dock>(s.latest, &s.latest->geometry);
 }
 
@@ -604,7 +679,7 @@ std::optional<RECT> ModelTracker::PickerBounds(HWND window) const {
     if (!s.target || s.target->window != window || !s.composer.Visible || !s.latest ||
         Tick() - s.latest->at >= 450)
         return std::nullopt;
-    return s.latest->button;
+    return s.latest->layout.picker;
 }
 
 std::optional<PickerHistory::Reading> ModelTracker::Selection(HWND window,

@@ -75,6 +75,59 @@ void GeometryTests() {
           "invalid UIA bounds passed validation");
 }
 
+void InlineLayoutTests() {
+    // Compact prompt at 250%. Using only the buttons puts all four icons
+    // over the editor, even when the right-hand control is a settings icon.
+    const ComposerLayout compact{{54,49,1455,161},{159,70,1175,140},{1185,70,1255,140}};
+    auto old = ModelTracker::Measure(compact.picker,compact.body,nullptr,2.5,false);
+    Check(old && old->Available(2.5)==106, "compact regression fixture lost its false gap");
+    Check(!compact.Place(*old,2.5), "toolbar on editable line");
+    auto noEdit=compact; noEdit.editor={};
+    Check(!noEdit.Place(*old,2.5), "missing edit exposed a compact control");
+    auto noButton=compact; noButton.picker={};
+    Check(!noButton.CanProbe(2.5) && !noButton.Place(*old,2.5), "compact pixel fallback");
+    Check(!ComposerLayout{}.Place(*old,2.5), "saved dock without a fresh tree");
+
+    for (double dpi : {1.,1.25,1.5,2.,2.5,3.}) {
+        auto px=[=](double x){return LONG(std::nearbyint(x*dpi));};
+        for(int left:{-1600,0,1920})for(bool native:{false,true}){
+            ComposerLayout normal{{px(left),px(300),px(left+736),px(398)},
+                {px(left+12),px(314),px(left+724),px(354)},
+                {px(left+532),px(362),px(left+656),px(390)}};
+            RECT access{px(left+36),px(362),px(left+114),px(390)};
+            auto d=ModelTracker::Measure(normal.picker,normal.body,&access,dpi,native);
+            Check(bool(d),"normal selector");
+            auto slot=normal.Place(*d,dpi);
+            Check(slot && slot->pitch==26 && slot->bounds.top>=normal.editor.bottom &&
+                slot->bounds.right<=normal.picker.left && slot->bounds.left>=access.right,
+                "normal toolbar no longer fits");
+            auto sameButton=normal;
+            sameButton.editor.bottom=slot->bounds.top+1;
+            Check(!sameButton.Place(*d,dpi),"one pixel of edit hit area covered");
+            auto overlap=normal;
+            overlap.editor={px(left+42),normal.picker.top,normal.picker.left,normal.picker.bottom};
+            overlap.body.top=normal.picker.top-px(8);
+            auto fallback=normal;fallback.picker={};
+            Check(fallback.CanProbe(dpi)&&fallback.Place(*d,dpi),"verified two-row fallback");
+            for(int n=0;n<40;++n){
+                Check(!overlap.Place(*d,dpi),"selector persisted on editor row");
+                auto hidden=overlap;hidden.picker={};
+                Check(!hidden.CanProbe(dpi)&&!hidden.Place(*d,dpi),"cached dock reappeared");
+                auto restored=normal.Place(*d,dpi);
+                Check(restored && EqualRect(&slot->bounds,&restored->bounds),"normal row did not recover");
+            }
+            auto narrow=*d;narrow.Left=d->LastIcon-px(30);
+            auto small=normal.Place(narrow,dpi);
+            Check(small&&small->pitch==8&&small->bounds.left>=narrow.Left,"last fitting pitch");
+            narrow.Left=d->LastIcon-px(26);
+            Check(!narrow.Available(dpi)&&!normal.Place(narrow,dpi),"minimum pitch forced over permission control");
+            narrow.Left=d->LastIcon+px(1);
+            Check(!narrow.Available(dpi)&&!normal.Place(narrow,dpi),"negative toolbar width");
+        }
+    }
+    std::cout<<"PASS | compact editor, cached anchor, missing picker, minimum gap and 1440 layout switches\n";
+}
+
 void WorkerTests() {
     Check(ModelTracker::PollDelay(true, true) == 4 && ModelTracker::PollDelay(true, false) == 40 &&
           ModelTracker::PollDelay(false, true) == 200 && ModelTracker::PollDelay(false, false) == 200,
@@ -100,6 +153,7 @@ int main() {
     try {
         ComposerTests();
         GeometryTests();
+        InlineLayoutTests();
         WorkerTests();
         std::cout << "PASS | UIA presence, selector geometry, zoom, six scales, polling and shutdown\n";
     } catch (const std::exception& e) {

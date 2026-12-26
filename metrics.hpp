@@ -28,6 +28,22 @@ struct Tokens {
     void Add(const Tokens& t);
 };
 
+enum UsagePeriod { UsageToday, UsageMonth, UsageAll, UsagePeriods };
+struct UsageTotal {
+    Tokens Sum;
+    int64_t Requests{};
+    void Add(const Tokens& tokens, int64_t requests = 1) {
+        Sum.Add(tokens);
+        Requests += requests;
+    }
+};
+using UsageTotals = std::array<UsageTotal, UsagePeriods>;
+struct Workspace {
+    std::wstring Path;
+    bool Current{};
+    UsageTotals Usage{};
+};
+
 // Store common response keys inline. Any unrecognized format, case or
 // code unit remains verbatim. Hash collisions still compare full keys.
 class ResponseKey {
@@ -69,12 +85,21 @@ struct Reading {
 
 using TrendDays = std::map<int, std::vector<double>>;
 
+// One value per local date across all resets. -1 denotes no measurement.
+struct QuotaPeriod {
+    std::array<int,7> Dates{};
+    std::array<double,7> Values{};
+    int Count{};
+    double Mean{-1};
+    bool Split{};
+    QuotaPeriod(const TrendDays& days, int today, bool previous = false);
+};
+
 struct Week {
     int Marker{};
     int64_t Reset{}, Exhaust{}, Span{};
-    double Today{-1}, Rate{-1}, Used{};
+    double Rate{-1}, Used{}; // Rate is projected over 24h for ETA only.
     bool Stale{};
-    std::map<int,double> Daily;
     static int RemainingPercent(int64_t seconds);
     static int FirstDay(int date, bool previousWeek);
     static TrendDays Trend(const std::vector<Reading>& history, int64_t now);
@@ -83,7 +108,8 @@ struct Week {
 };
 
 struct Log {
-    std::wstring FilePath, Id, Account, Model, Title, Effort;
+    std::wstring FilePath, Id, Account, Model, Title, Effort, Directory;
+    bool KnownAccount() const { return !Account.empty() && Account.front() != L'?'; }
     bool Archived{}, Child{}, Cli{}, Running{};
     int64_t Offset{}, At{}, Context{}, Window{}, Started{}, Elapsed{}, FinishedOutput{};
     int Commands{}, Mcp{}, Other{}, Replies{}, Users{}, Thinking{}, Turns{}, Completed{}, Errors{};
@@ -144,7 +170,10 @@ struct View {
     std::optional<Week> Forecast;
     TrendDays QuotaTrend;
     int Errors{}, Files{};
-    Tokens Today, Month, AccountToday, AccountMonth;
+    Tokens Today, Month;
+    UsageTotals Account{};
+    std::vector<Workspace> Workspaces;
+    std::vector<const Workspace*> RankedWorkspaces(UsagePeriod period) const;
     std::map<int, Tokens> Days;
     std::vector<Choice> Choices;
     bool Manual{}, Desktop{}, ManualEffort{};

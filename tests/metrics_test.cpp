@@ -100,6 +100,9 @@ void parsing() {
     old.Line(record("preferred", noon+7000));
     check(old.Samples.size()==1 && old.Samples.front().Id==L"preferred" && old.Sum.Total()==120,
           "prefer explicit responses over legacy counts");
+    old.Line(msg("token_count", R"("rate_limits":{"primary":{"used_percent":99,"window_minutes":300}})", 2));
+    check(old.Quota && old.Quota->At == noon + 5000 && old.Quota->Values.size() == 2,
+          "an out-of-order quota snapshot cannot replace a newer one");
     Log many;
     for (int i=0;i<2048;++i) many.Line(record(std::to_string(i),noon+i));
     for (int i=2047;i>=0;--i) many.Line(record(std::to_string(i),noon+3000+i));
@@ -139,13 +142,13 @@ void catalog() {
     check(v.Current->Label()==L"分析 对话 \"A\"" && v.Choices[0].Label()==v.Current->Label(), "escaped session title");
     check(v.Current->Sum.Total()==120 && v.Current->Sum.Hit()==80 && v.Current->Samples.front().Speed()==10,
           "dedup and long message timing");
-    check(v.Month.Total()==120 && v.Days.size()==1 && v.AccountToday.Total()==240, "account and chat scope");
+    check(v.Month.Total()==120 && v.Days.size()==1 && v.Account[UsageToday].Sum.Total()==240, "account and chat scope");
     check(v.Quota && v.Quota->Values.size()==2 && v.Quota->Values[0].Remaining==79.5, "fractional limits");
     check(!db.Refresh(), "partial line not committed");
     write(f.a,"\n"+msg("task_complete",R"("duration_ms":9000,"time_to_first_token_ms":300)",11),true);
     check(db.Refresh(), "completed line");
     auto next = db.Read(L"one", noon);
-    check(next.Manual && next.Current->Sum.Total()==240 && next.AccountToday.Total()==360 &&
+    check(next.Manual && next.Current->Sum.Total()==240 && next.Account[UsageToday].Sum.Total()==360 &&
           next.Current->FinishedOutput==40 && next.Current->Ttft==std::vector<int64_t>{300}, "incremental update");
     check(v.Current->Sum.Total()==120 && !db.Read(L"",LocalMidnight(20270101)*1000).Month.Total(), "snapshot and month");
     {
@@ -156,15 +159,15 @@ void catalog() {
         check(db.Refresh(L"one") && db.Read(L"", noon).Current->Sum.Total()==360, "live writer");
     }
     write(f.c,"");
-    check(db.Refresh() && db.Read(L"", noon).AccountMonth.Total()==360, "truncation");
+    check(db.Refresh() && db.Read(L"", noon).Account[UsageMonth].Sum.Total()==360, "truncation");
     const auto month = LocalMidnight(20261201)*1000;
     write(f.c,meta("child","subagent")+record("prior",month-1)+record("first",month)+
           record("last",day-1)+record("today",day)+record("future",LocalMidnight(20261214)*1000));
     check(db.Refresh(), "updated child");
     v = db.Read(L"",noon);
-    check(v.AccountToday.Total()==480 && v.AccountMonth.Total()==720, "local date boundaries");
+    check(v.Account[UsageToday].Sum.Total()==480 && v.Account[UsageMonth].Sum.Total()==720, "local date boundaries");
     fs::remove(f.c);
-    check(db.Refresh() && db.Read(L"",noon).AccountMonth.Total()==360, "removed child");
+    check(db.Refresh() && db.Read(L"",noon).Account[UsageMonth].Sum.Total()==360, "removed child");
     write(f.a,meta("one")+quota+quota);
     db.Refresh();
     v = db.Read(L"",noon);
@@ -181,6 +184,71 @@ void catalog() {
           "manual session boundaries");
 }
 
+void workspaces() {
+    TestFiles f;
+    const auto month = LocalMidnight(20261201) * 1000;
+    auto root = line("session_meta", R"("id":"root","creator_account_id":"a","cwd":"\\\\?\\D:\\App\\Project\\")");
+    auto other = line("session_meta", R"("id":"other","creator_account_id":"a","cwd":"E:/App/Project")");
+    auto agent = line("session_meta", R"("id":"agent","creator_account_id":"a","thread_source":"subagent","parent_thread_id":"root","cwd":"D:/scratch")");
+    auto nested = line("session_meta", R"("id":"nested","creator_account_id":"a","thread_source":"subagent","parent_thread_id":"agent","cwd":"D:/tmp")");
+    write(f.a, root + record("x", noon) + record("old", month - 1));
+    write(f.b, other + record("y", day - 1) + record("z", month));
+    write(f.c, agent + record("x", noon) + record("a", noon));
+    write(f.previous, nested + record("b", day) + record("tomorrow", LocalMidnight(20261214)*1000));
+    Catalog db(f.home.wstring());
+    check(db.Refresh(), "workspace scan");
+    auto v = db.Read(L"",noon,L"root");
+    check(v.Current && v.Current->Directory == L"D:\\App\\Project" && v.Workspaces.size() == 2,
+          "extended path, same basename and nested agents attributed to parent");
+    auto rows = v.RankedWorkspaces(UsageMonth);
+    check(rows.size()==2 && rows[0]->Current && rows[0]->Usage[UsageMonth].Requests==3 &&
+          rows[0]->Usage[UsageToday].Sum.Total()==360 && rows[1]->Usage[UsageMonth].Sum.Total()==240 &&
+          v.Account[UsageToday].Sum.Total()==360 && v.Account[UsageMonth].Sum.Total()==600 &&
+          v.Account[UsageAll].Sum.Total()==720 && v.Account[UsageAll].Requests==6 &&
+          v.Account[UsageAll].Sum.Cached==480 && v.RankedWorkspaces(UsageToday).size()==1,
+          "daily, monthly and all-time totals include archives, deduplicate copies and exclude tomorrow");
+    auto pin = db.Read(L"other",noon,L"root");
+    check(pin.Manual && pin.RankedWorkspaces(UsageMonth)[1]->Current &&
+          !pin.RankedWorkspaces(UsageToday)[0]->Current,"pinned scope with no usage today");
+    fs::remove(f.b); fs::remove(f.previous); db.Refresh();
+    write(f.b,line("session_meta",R"("id":"cli","creator_account_id":"a","source":"cli","cwd":"d:/app/./project/")")+
+          record("y", noon)+record("z", noon));
+    write(f.previous, meta("unknown") + record("u",noon));
+    db.Refresh(); v = db.Read(L"",noon,L"root"); rows = v.RankedWorkspaces(UsageToday);
+    check(rows.size()==2 && rows[0]->Current && rows[0]->Usage[UsageToday].Requests==4 &&
+          rows[1]->Path.empty() && v.Account[UsageToday].Requests==5,
+          "case and slash aliases, CLI and unknown directory bucket");
+    fs::remove(f.b); fs::remove(f.previous); db.Refresh();
+    write(f.b,meta("foreign","user","b")+record("y",noon)+record("z",noon));
+    write(f.previous, meta("unknown")+line("turn_context", R"("cwd":"D:/App/Projects")") + record("u",noon));
+    db.Refresh(); v = db.Read(L"",noon,L"root"); rows = v.RankedWorkspaces(UsageToday);
+    check(rows.size()==2 && rows[1]->Path==L"D:\\App\\Projects" && v.Account[UsageToday].Requests==3,
+          "context directory fallback, separate sibling folders and account isolation");
+    Log network, drive, posix;
+    network.Line(line("session_meta", R"("id":"unc","cwd":"\\\\?\\UNC\\server\\share\\dir\\")"));
+    drive.Line(line("session_meta", R"("id":"drive","cwd":"D:/")"));
+    posix.Line(line("session_meta", R"("id":"linux","cwd":"/work/Project/")"));
+    check(network.Directory==L"\\\\server\\share\\dir" && drive.Directory==L"D:\\" &&
+          posix.Directory==L"/work/Project", "UNC, drive root and POSIX directory");
+}
+
+void workspaceCopies() {
+    TestFiles f;
+    write(f.a,line("session_meta",R"("id":"same","creator_account_id":"a","cwd":"D:/active")")+
+          record("shared",noon));
+    write(f.previous,line("session_meta",R"("id":"same","creator_account_id":"a","cwd":"D:/old")")+
+          record("shared",noon)+record("archive-only",noon));
+    Catalog db(f.home.wstring());
+    db.Refresh(); auto v=db.Read(L"",noon,L"same");
+    check(v.Workspaces.size()==1 && v.Workspaces[0].Current && v.Workspaces[0].Path==L"D:\\active" &&
+          v.Workspaces[0].Usage[UsageAll].Requests==2,"archive and live copies use one preferred thread directory");
+    write(f.b,line("session_meta",R"("id":"solo","cwd":"D:/only")")+record("one",noon));
+    write(f.c,line("session_meta",R"("id":"unspecified","cwd":"D:/other")")+record("two",noon));
+    db.Refresh(); v=db.Read(L"",noon,L"solo");
+    check(v.Current && !v.Current->KnownAccount() && v.Choices.size()==1 && v.Workspaces.size()==1 &&
+          v.Account[UsageAll].Requests==1,"unknown account never merges with unrelated sessions");
+}
+
 void route() {
     TestFiles f;
     auto usage = [](const string& id, const string& fp) {
@@ -194,7 +262,7 @@ void route() {
     auto read = [&](){return db.Read(L"",noon+8000,L"main");};
     auto first = read();
     check(!first.FingerprintChanged() && first.Agents.size()==1 && first.Agents[0].Running &&
-          first.AccountToday.Total()==240, "initial routes and physical copy boundary");
+          first.Account[UsageToday].Sum.Total()==240, "initial routes and physical copy boundary");
     auto partial = usage("sub","fp_Y"); partial.pop_back();
     write(f.c,partial,true);
     check(!db.RefreshRoute(first,L"main"), "defer incomplete record");
@@ -219,9 +287,9 @@ void route() {
 
 int main() {
     try {
-        parsing(); catalog(); route();
+        parsing(); catalog(); workspaces(); workspaceCopies(); route();
         std::cout << "PASS | catalog, limits, long and partial lines, live writer, dedup, accounts, calendar, "
-                     "navigation, agent history, foreground route updates and 100 idle probes\n";
+                     "workspace ranking, archives, nested agents, navigation, foreground route updates and 100 idle probes\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "FAIL | " << e.what() << '\n';

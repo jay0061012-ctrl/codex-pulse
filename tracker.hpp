@@ -17,6 +17,19 @@ private:
     int64_t missingSince_ = -1;
 };
 
+struct InlineSlot {
+    RECT bounds{};
+    int pitch{};
+};
+
+// All three bounds are from the same composer. An empty layout is never
+// permission to reuse an older strip, including one restored from disk.
+struct ComposerLayout {
+    RECT body{}, editor{}, picker{};
+    bool CanProbe(double dpi) const;
+    std::optional<InlineSlot> Place(const Dock& dock, double dpi) const;
+};
+
 class ModelTracker {
 public:
     // One MTA worker owns the entire UIA tree. The UI thread only consumes
@@ -28,7 +41,8 @@ public:
 
     void Wake();
     void Dispose();
-    std::shared_ptr<const Dock> Follow(HWND window, DWORD pid, double dpi, bool native, bool active);
+    std::shared_ptr<const Dock> Follow(HWND window, DWORD pid, double dpi, bool native, bool active,
+                                       ComposerLayout* layout = nullptr);
     bool HasComposer() const;
     // Complete button bounds in physical screen pixels, from the accepted UIA sample.
     std::optional<RECT> PickerBounds(HWND window) const;

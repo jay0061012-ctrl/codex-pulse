@@ -76,6 +76,39 @@ struct AppTest {
         check(p.layout.pressed==i,"press not captured");
         SendMessageW(p.hwnd,WM_LBUTTONUP,0,pos);
     }
+    void compactTransition(){
+        // Two layouts with the same bottom edge. A saved position from the
+        // first would intercept typing and mouse clicks in the second.
+        ComposerLayout full{{54,-84,1455,161},{84,-49,1425,51},{1079,70,1389,140}};
+        ComposerLayout compact{{54,49,1455,161},{159,70,1175,140},{}};
+        a.dpi=2.5;
+        const auto dock=ModelTracker::Measure(full.picker,full.body,nullptr,a.dpi,false);
+        check(bool(dock),"full composer geometry");
+        const auto normal=full.Place(*dock,a.dpi);
+        RECT overlap{};
+        check(normal && IntersectRect(&overlap,&normal->bounds,&compact.editor),"stale toolbar reproduction");
+        a.host=a.mini.hwnd;a.hostPid=GetCurrentProcessId();
+        a.bar=std::make_unique<InlineControl>([](HWND,UINT,POINT,int){},true);
+        for(int i=0;i<3;i++){
+            a.presentInline(normal);
+            for(int j=0;j<160&&!a.bar->Handle();++j)pump(10);
+            auto child=a.bar->Handle();
+            check(child&&GetParent(child)==a.host&&!IsWindowVisible(child),"isolated strip did not recover");
+            a.showCard(i+1,normal->bounds,false);
+            check(a.shown&&a.card.buffer.image.external,"opened card in fixture");
+            // No picker, a slider replacing the picker, or no current UIA
+            // frame must all release the entire native child, not just its ink.
+            if(i==1)compact.picker={1185,70,1255,140};
+            if(i==2)compact={};
+            a.presentInline(compact.Place(*dock,a.dpi));
+            check(!a.bar->Handle()&&!a.shown&&!a.card.buffer.image.external,"orphan hover or hit region");
+            for(int j=0;j<160&&IsWindow(child);++j)pump(10);
+            check(!IsWindow(child),"compact input retained mouse target");
+        }
+        a.bar.reset();a.host=nullptr;a.hostPid=0;
+        verifyInvisible();
+        std::puts("PASS | compact input dismisses card, releases native hit window and restores inline strip");
+    }
     void effort(bool preview){
         const ModelChoice fixed(L"gpt-6.3-astra",L"max"),chosen(fixed.Model,L"high"),
             changed(fixed.Model,L"low"),other(L"gpt-6.3-sol",L"high"),mode(fixed.Model,L"persistent");
@@ -132,7 +165,69 @@ struct AppTest {
         check(!a.manual.applies(chosen,fixed),"changed conversation");
         std::puts("PASS | manual effort, unchanged pin, click-to-send race, session isolation and independent route alerts");
     }
+    static int labels(const Canvas& c,const S& label){
+        return static_cast<int>(std::count_if(c.ops.begin(),c.ops.end(),[&](const Op& op){
+            return op.kind==Op::Label&&op.str==label;
+        }));
+    }
+    void usageAndQuota(bool preview){
+        auto original=a.view;
+        a.view=std::make_shared<View>(fixture(nowMs()));
+        auto& v=*a.view;
+        auto& layout=a.panel.layout;
+        const auto& content=layout.content;
+        a.changePage(2);dashboard(2);
+        check(!a.state.workspaces&&labels(content,L"全部请求"),"default conversation usage");
+        click(a.panel,UsageTab,1);dashboard(2);
+        check(a.state.workspaces&&a.state.period==UsageMonth&&labels(content,L"当前工作区")&&
+              labels(content,L"全部合计")&&labels(content,num(v.Account[UsageMonth].Sum.Total())+L" tokens"),
+              "current workspace and account sum");
+        if(preview){dashboard(2,604);save(a.panel,L"workspaces.png");}
+        for(int i=0;i<8;++i){
+            Workspace row{L"D:\\Samples\\Example-"+std::to_wstring(i)};
+            row.Usage[UsageAll].Add({100+i,80,12,4});
+            v.Account[UsageAll].Add(row.Usage[UsageAll].Sum);
+            v.Workspaces.push_back(row);
+        }
+        click(a.panel,SwitchPeriod,UsageAll);dashboard(2);
+        check(a.state.period==UsageAll&&labels(content,L"第 1 / 2 页"),"all workspaces");
+        click(a.panel,WorkspacePage,1);dashboard(2);
+        check(a.state.workspacePage==1&&labels(content,L"第 2 / 2 页"),"next workspace page");
+        click(a.panel,SwitchPeriod,UsageToday);dashboard(2);
+        check(a.state.period==UsageToday&&!a.state.workspacePage&&labels(content,num(v.Account[UsageToday].Sum.Total())+L" tokens"),
+              "day switch resets pagination");
+        click(a.panel,UsageTab,0);dashboard(2);
+        check(!a.state.workspaces&&labels(content,L"全部请求"),"return to conversation");
+
+        v.Date=20260103;
+        v.QuotaTrend={{20251228,{81}},{20251229,{40}},{20251230,{8}},{20251231,{22}},
+                      {20260101,{10,20}},{20260102,{15}},{20260103,{14,65}}};
+        v.Forecast->Rate=111.8;v.Forecast->Used=65;
+        v.Quota->Values.back().Remaining=35;
+        Canvas peek;flyout(peek,v,3,nowMs());
+        check(labels(peek,L"79%")&&labels(peek,L"39.3%")&&!labels(peek,L"111.8%"),"natural day on quota card");
+        a.changePage(6);dashboard(6);click(a.panel,ToggleTrend);dashboard(6);
+        check(labels(content,L"今日消耗 79%")&&labels(content,L"今天  ·  14% + 65%")&&
+              labels(content,L"79%")==2&&labels(content,L"39.3%")&&!labels(content,L"111.8%"),
+              "split day in chart, matching bar, overview and daily mean");
+        check(std::any_of(content.ops.begin(),content.ops.end(),[](const Op& op){
+            return op.kind==Op::Rect&&op.bg==Amber&&std::abs(op.b.w-296*.79)<.01;
+        }),"79 percent bar width");
+        if(preview){layout.scrollTo(190);a.refreshPane(a.panel);save(a.panel,L"quota-reset.png");layout.scrollTo(0);dashboard(6);}
+        click(a.panel,SwitchWeek,1);dashboard(6);
+        check(labels(content,L"81%")==3&&!labels(content,L"39.3%"),"previous week mean with missing dates");
+        v.QuotaTrend={{20251227,{90,45}}};dashboard(6);
+        check(labels(content,L"满格 140%")&&labels(content,L"135%")==3&&
+              std::any_of(content.ops.begin(),content.ops.end(),[](const Op& op){
+                  return op.kind==Op::Rect&&op.bg==Amber&&std::abs(op.b.w-296*135./140)<.01;
+              }),"common axis for large measured totals, even when the last day is missing");
+        v.Forecast.reset();v.QuotaTrend.clear();dashboard(6);
+        check(labels(content,L"这 7 天暂无额度记录"),"no past quota samples");
+        a.view=original;
+        std::puts("PASS | workspace periods, ranking pagination, reset-day chart, bar, measured mean and missing dates");
+    }
     void interaction(bool preview){
+        compactTransition();
         const int pageFor[]={0,5,2,6,3};
         for(double scale:{1.,1.25,1.5,2.,2.5,3.}){
             a.dpi=scale;
@@ -167,6 +262,7 @@ struct AppTest {
             if(l.limit>0){a.key(a.panel,VK_END);check(l.scroll==l.limit,"keyboard scroll");}
             a.key(a.panel,VK_ESCAPE);check(i? a.state.page==0:!a.open,"Esc behavior");
         }
+        usageAndQuota(preview);
         a.changePage(7);dashboard(7,450);click(a.panel,FilterAgent,3);
         check(a.state.filter==3,"agent pending");dashboard(7,450);
         click(a.panel,FilterAgent,1);dashboard(7,450);
@@ -205,6 +301,8 @@ struct AppTest {
         memory("inline");
         for(int i=1;i<=4;i++){poll();pump(130);a.showCard(i,bounds(500,1400,65,80),false);memory(i==1?"speed":i==2?"usage":i==3?"quota":"context",&a.card);}
         a.resetHover();dashboard(0);memory("dashboard",&a.panel);
+        a.state.workspaces=true;dashboard(2);memory("workspaces",&a.panel);
+        a.state.trend=true;dashboard(6);memory("quota-chart",&a.panel);
         dashboard(7);memory("routing",&a.panel);
         a.collapse();pump(800);memory("compact");
         verifyInvisible();

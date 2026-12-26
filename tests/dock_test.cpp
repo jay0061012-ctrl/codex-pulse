@@ -240,6 +240,12 @@ void completeBand(double s, bool light) {
         check(std::abs(probe.Picker - picker) <= 1 && std::abs(probe.ModelMid - center - s) <= 1 &&
               probe.NativeRing == usage && probe.LastIcon == Dock::LastCenter(picker, s, usage), "full band anchor");
     }
+    // Keep the exact same lower edge, plus glyph and even a plausible model
+    // label. A one-line prompt still has no separate row for Pulse.
+    Surface compact=b;
+    compact.fill(0,0,b.w,center-radius,light ? 0xbababa : 0x181818);
+    Dock oneLine;
+    check(!oneLine.Match(compact.pixels.data(),compact.w,compact.h,s),"compact prompt mistaken for a toolbar");
     const int ox = -b.w, oy = -200;
     Dock previous;
     previous.CopyGeometry(probe);
@@ -292,7 +298,7 @@ int main() {
         std::puts("PASS | 1200 transient jumps rejected, stable row confirmed, immediate horizontal motion");
         std::puts("PASS | 1440 typing frames with IME and coverage changes, 6000 pane layouts / 90000 observations");
         std::puts("PASS | context option, 192 toggles, 360 placements across six DPI scales");
-        std::puts("PASS | complete dark and light fixtures, missing picker, narrow/wide popups, negative monitor and DPI moves");
+        std::puts("PASS | dark and light fixtures, compact prompt, missing picker, narrow/wide popups, negative monitor and DPI moves");
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "FAIL | dock: %s\n", e.what());

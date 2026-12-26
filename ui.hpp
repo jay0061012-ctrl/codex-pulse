@@ -15,10 +15,14 @@ constexpr Color Text=0xF3F3F5,Sub=0xC0C1C6,Dim=0x9B9CA4,Blue=0x80B1FF,Green=0x8C
  Muted=0x27282D,Ink=0x5598FF,Red=0xFF9898,RedBg=0x3C2429,None=0xFFFFFFFFu;
 enum Align { Left,Center,Right };
 enum Action { Noop,Go,Pin,Collapse,Refresh,SelectSession,SelectInline,SelectSide,SelectBottom,
-              ToggleLogin,ToggleCodex,ExitApp,SetGuard,ClearGuard,FilterAgent,AgentPage,ToggleTrend,SwitchWeek,ShowMenu };
+              ToggleLogin,ToggleCodex,ExitApp,SetGuard,ClearGuard,FilterAgent,AgentPage,ToggleTrend,SwitchWeek,
+              UsageTab,SwitchPeriod,WorkspacePage,ShowMenu };
 struct State {
     int page=0,filter=0,agentPage=0;
     bool pinned=false,follow=true,bottom=false,login=false,trend=false,previous=false;
+    bool workspaces=false;
+    UsagePeriod period=UsageMonth;
+    int workspacePage=0;
     std::optional<bool> withCodex;
 };
 struct Box { double x{},y{},w{},h{};
