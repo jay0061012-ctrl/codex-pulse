@@ -1,0 +1,2 @@
+/legacy export-ignore
+*.cmd text eol=crlf
