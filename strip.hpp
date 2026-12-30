@@ -13,9 +13,10 @@ class InlineControl final {
 public:
     // Called on the child thread. Post to the UI thread and discard messages
     // whose sender no longer matches Handle(). Chip is 1..4 for a valid
-    // WM_LBUTTONUP and 0 for WM_MOUSEMOVE and WM_RBUTTONUP.
+    // WM_LBUTTONUP (always 1 for the single side ring) and 0 for
+    // WM_MOUSEMOVE and WM_RBUTTONUP.
     using Mouse = std::function<void(HWND sender, UINT message, POINT screen, int chip)>;
-    explicit InlineControl(Mouse mouse, bool isolatedTest = false);
+    explicit InlineControl(Mouse mouse, bool isolatedTest = false, bool single = false);
     ~InlineControl();
     InlineControl(const InlineControl&) = delete;
     InlineControl& operator=(const InlineControl&) = delete;

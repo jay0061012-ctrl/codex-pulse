@@ -59,6 +59,7 @@ struct Fix {
     PickerHistory::Reading sample;
     int64_t at;
     std::optional<PickerHistory::Reading> manual;
+    SideSlot side;
 };
 
 // UIA nodes may vanish midway through a scan when Electron rebuilds a pane.
@@ -93,12 +94,18 @@ RECT Bounds(const Element& item) {
 class Selector {
     ComPtr<IUIAutomation> automation_;
     ComPtr<IUIAutomationTreeWalker> walker_;
-    ComPtr<IUIAutomationCondition> controls_;
-    ComPtr<IUIAutomationCacheRequest> request_;
-    Element button_, body_, access_, editor_;
+    ComPtr<IUIAutomationCondition> controls_, edits_;
+    ComPtr<IUIAutomationCacheRequest> request_, ancestry_;
+    struct Controls {
+        Element body, editor, button, access;
+        RECT row{}, model{};
+    };
+    Controls main_, side_;
     RECT prior_{}, lastFrame_{};
     SelectorMotion motion_;
-    int64_t checkRow_ = 0;
+    ComposerRefresh refresh_;
+    int64_t checkRow_ = 0, rediscover_ = 0, checkEditors_ = 0, checkColumns_ = 0;
+    bool foreground_ = false;
     EffortGesture gesture_;
     bool down_=false, expanded_=false;
     int64_t nextFocus_=0, nextHover_=0, hotAt_=0, nextAria_=0, rebindAt_=0;
@@ -140,7 +147,7 @@ class Selector {
     bool observe(const Target& target,const Fix* previous){
         const auto now=UnixMs();
         bool watching=gesture_.watching(now);
-        const bool fresh=previous&&Tick()-previous->at<600;
+        const bool fresh=previous&&Nonempty(previous->layout.picker)&&Tick()-previous->at<600;
         if(!automation_||(!fresh&&!watching)||!InTarget(GetForegroundWindow(),target)){
             resetIntent();return false;
         }
@@ -151,10 +158,10 @@ class Selector {
         POINT pt{};
         if(!GetCursorPos(&pt))return false;
         bool inButton=fresh&&PtInRect(&picker_,pt)!=FALSE;
-        if(button_&&now>=nextAria_&&!gesture_.selected){
+        if(main_.button&&now>=nextAria_&&!gesture_.selected){
             nextAria_=now+(watching?95:180);
             String aria;
-            if(SUCCEEDED(button_->get_CurrentAriaProperties(&aria.value))){
+            if(SUCCEEDED(main_.button->get_CurrentAriaProperties(&aria.value))){
                 if(aria.contains(L"expanded=true")){
                     if(!watching&&fresh){
                         hotOption_.clear();gesture_.open(previous->sample.Choice,now);watching=gesture_.watching(now);
@@ -227,6 +234,9 @@ class Selector {
         kind.lVal = UIA_EditControlTypeId;
         Check(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, kind, &edit));
         Check(automation->CreateOrCondition(button.Get(), edit.Get(), &controls_));
+        edits_ = std::move(edit);
+        Check(automation->CreateCacheRequest(&ancestry_));
+        Check(ancestry_->AddProperty(UIA_ClassNamePropertyId));
         Check(automation->CreateCacheRequest(&request_));
         for (auto property : {UIA_ControlTypePropertyId, UIA_ClassNamePropertyId,
                               UIA_BoundingRectanglePropertyId, UIA_IsOffscreenPropertyId})
@@ -236,13 +246,84 @@ class Selector {
 
     Element ComposerParent(const Element& item) {
         Element parent;
-        Check(walker_->GetParentElement(item.Get(), &parent));
+        Check(walker_->GetParentElementBuildCache(item.Get(), ancestry_.Get(), &parent));
         if (parent) {
             String style;
-            Check(parent->get_CurrentClassName(&style.value));
+            Check(parent->get_CachedClassName(&style.value));
             if (!style.contains(L"ComposerLayoutBody")) parent.Reset();
         }
         return parent;
+    }
+
+    bool InTab(Element node) {
+        for (int depth = 0; node && depth < 16; ++depth) {
+            Element parent;
+            Check(walker_->GetParentElementBuildCache(node.Get(), ancestry_.Get(), &parent));
+            node = std::move(parent);
+            if (!node) break;
+            String style;
+            Check(node->get_CachedClassName(&style.value));
+            if (style.contains(L"thread-tab-controls")) return true;
+            if (style.contains(L"@container/app-shell-main-content")) break;
+        }
+        return false;
+    }
+
+    // An incomplete toolbar should not repeatedly force an expensive tree
+    // walk while the other column is in use. ComposerParent requires both
+    // the editor and picker to be direct children of this exact body.
+    bool StillMissingPicker(const Controls& row) {
+        if (!row.body || !row.editor || row.button) return false;
+        ComPtr<IUIAutomationElementArray> children;
+        Check(row.body->FindAllBuildCache(TreeScope_Children, controls_.Get(), request_.Get(), &children));
+        if (!children) return false;
+        int n = 0;
+        Check(children->get_Length(&n));
+        bool sawEditor = false;
+        for (int i = 0; i < n; ++i) {
+            Element child;
+            Check(children->GetElement(i, &child));
+            if (!child) return false;
+            BOOL offscreen = FALSE;
+            Check(child->get_CachedIsOffscreen(&offscreen));
+            if (offscreen) continue;
+            String style;
+            Check(child->get_CachedClassName(&style.value));
+            if (style.contains(L"/composer-control:")) return false;
+            if (style.contains(L"ProseMirror")) {
+                BOOL same = FALSE;
+                Check(automation_->CompareElements(row.editor.Get(), child.Get(), &same));
+                if (!same || sawEditor) return false;
+                sawEditor = true;
+            }
+        }
+        return sawEditor;
+    }
+
+    // A fixed-width main composer can stay perfectly still while a side
+    // chat opens. Look for a second editor without enumerating every button
+    // or reading a single character from either input.
+    bool AddedEditor(const Element& root) {
+        ComPtr<IUIAutomationElementArray> edits;
+        Check(root->FindAllBuildCache(TreeScope_Descendants, edits_.Get(), request_.Get(), &edits));
+        if (!edits) throw Unavailable{};
+        int n = 0;
+        Check(edits->get_Length(&n));
+        for (int i = 0; i < n; ++i) {
+            Element item;
+            Check(edits->GetElement(i, &item));
+            if (!item) throw Unavailable{};
+            RECT r{};
+            BOOL off = FALSE;
+            Check(item->get_CachedBoundingRectangle(&r));
+            if (!Nonempty(r) || r.left < main_.row.right || !Overlaps(r, lastFrame_)) continue;
+            Check(item->get_CachedIsOffscreen(&off));
+            if (off) continue;
+            String style;
+            Check(item->get_CachedClassName(&style.value));
+            if (style.contains(L"ProseMirror") && ComposerParent(item)) return true;
+        }
+        return false;
     }
 
 public:
@@ -257,21 +338,39 @@ public:
         return observe(target,prior);
     }
     bool HoldRebind() {
-        return !button_&&gesture_.watching(UnixMs())&&Tick()<rebindAt_;
+        return !main_.button&&gesture_.watching(UnixMs())&&Tick()<rebindAt_;
     }
     void Forget() {
         rebindAt_=Tick()+125;
-        button_.Reset();
-        body_.Reset();
-        access_.Reset();
-        editor_.Reset();
+        main_ = {};
+        side_ = {};
         prior_ = {};
+        refresh_ = {};
         checkRow_ = 0;
         motion_.Reset();
     }
 
-    bool Bind(const Target& target, bool& composer, int& visible, ComposerLayout& unbound) {
-        if (button_) return true;
+    bool Bind(const Target& target, bool& composer, int& visible, ComposerLayout& unbound, bool active) {
+        const auto now = Tick();
+        const int probeDelay = active ? 400 : 1000;
+        const bool resumed = active && !foreground_;
+        foreground_ = active;
+        bool probe = false;
+        if (main_.button || side_.button) {
+            if (gesture_.watching(UnixMs())) return true;
+            if (now < rediscover_ && !resumed) {
+                if (side_.body || now < checkEditors_ ||
+                    lastFrame_.right - main_.row.right < 150 * target.dpi) return true;
+                probe = true;
+            } else if (!resumed && now < checkColumns_ && main_.body && side_.body &&
+                       ((main_.button && main_.editor && StillMissingPicker(side_)) ||
+                        (side_.button && side_.editor && side_.access && StillMissingPicker(main_)))) {
+                // Scan still reads current geometry and invalidates obsolete
+                // controls. Periodically recheck both column identities.
+                rediscover_ = std::min<int64_t>(checkColumns_, Tick() + probeDelay);
+                return true;
+            }
+        }
         if (!automation_) Initialize();
         Element root;
         Check(automation_->ElementFromHandle(target.window, &root));
@@ -279,6 +378,8 @@ public:
         int pid = 0;
         Check(root->get_CurrentProcessId(&pid));
         if (static_cast<DWORD>(pid) != target.pid) throw Unavailable{};
+        checkEditors_ = now + probeDelay;
+        if (probe && !AddedEditor(root)) return true;
         const RECT frame = Bounds(root);
         if (!Nonempty(frame)) throw Unavailable{};
         ComPtr<IUIAutomationElementArray> all;
@@ -286,9 +387,19 @@ public:
         if (!all) throw Unavailable{};
         int count = 0;
         Check(all->get_Length(&count));
-        RECT model{};
         std::vector<std::pair<RECT, Element>> neighbors;
-        std::vector<std::pair<Element, Element>> editors;
+        std::vector<Controls> rows;
+        auto group = [&](const Element& parent) -> Controls& {
+            for (auto& controls : rows) {
+                BOOL same = FALSE;
+                Check(automation_->CompareElements(parent.Get(), controls.body.Get(), &same));
+                if (same) return controls;
+            }
+            auto& next = rows.emplace_back();
+            next.body = parent;
+            next.row = Bounds(parent);
+            return next;
+        };
         for (int i = 0; i < count; ++i) {
             Element item;
             Check(all->GetElement(i, &item));
@@ -307,7 +418,7 @@ public:
                 if (style.contains(L"ProseMirror")) {
                     if (auto parent = ComposerParent(item)) {
                         composer = true;
-                        editors.emplace_back(item, std::move(parent));
+                        group(parent).editor = item;
                     }
                 }
                 continue;
@@ -316,49 +427,83 @@ public:
             if (style.contains(L"token-button-composer")) composer = true;
             if (!style.contains(L"h-token-button-composer")) continue;
             neighbors.emplace_back(r, item);
-            if (!style.contains(L"/composer-control:") || (button_ && r.bottom <= model.bottom))
-                continue;
+            if (!style.contains(L"/composer-control:")) continue;
             auto parent = ComposerParent(item);
             if (!parent) continue;
-            model = r;
-            body_ = std::move(parent);
-            button_ = std::move(item);
-        }
-        for (const auto& [edit, parent] : editors) {
-            if (!button_) {
-                const RECT body = Bounds(parent);
-                if (!Nonempty(unbound.body) || body.bottom > unbound.body.bottom)
-                    unbound = {body, Bounds(edit), {}};
-                continue;
+            auto& controls = group(parent);
+            if (!controls.button || r.bottom > controls.model.bottom) {
+                controls.model = r;
+                controls.button = item;
             }
-            BOOL same = FALSE;
-            Check(automation_->CompareElements(parent.Get(), body_.Get(), &same));
-            if (same) { editor_ = edit; break; }
         }
-        if (!button_) return false;
-
-        // Opening a sidebar can narrow the permissions control.
-        const RECT row = Bounds(body_);
-        LONG end = row.left;
-        for (const auto& [r, neighbor] : neighbors) {
-            if (r.left >= row.left && r.right <= model.left + 1 && r.right > end &&
-                std::abs(r.top - model.top) <= 3 * target.dpi) {
-                access_ = neighbor;
-                end = r.right;
+        std::vector<RECT> bodies;
+        std::vector<bool> tabs;
+        for (auto& controls : rows) {
+            const auto& row = controls.row;
+            const auto& model = controls.model;
+            bodies.push_back(row);
+            tabs.push_back(InTab(controls.body));
+            if (!controls.button) continue;
+            LONG end = row.left;
+            for (const auto& [r, neighbor] : neighbors) {
+                if (r.left >= row.left && r.right <= model.left + 1 && r.right > end &&
+                    std::abs(r.top - model.top) <= 3 * target.dpi) {
+                    controls.access = neighbor;
+                    end = r.right;
+                }
             }
+        }
+        auto [left, right] = ComposerColumns(bodies, tabs);
+        if (left < 0) return false;
+        main_ = std::move(rows[left]);
+        side_ = right >= 0 ? std::move(rows[right]) : Controls{};
+        const bool incomplete = side_.body && (!main_.button || !main_.editor ||
+            !side_.button || !side_.editor || !side_.access);
+        auto delay = refresh_.Delay(active, incomplete);
+        // A picker missing from a full-size row is often a transient rebuild.
+        // Genuine one-line prompts can remain compact and use normal backoff.
+        const auto fullSize = [&](const Controls& row) {
+            return row.body && row.row.bottom-row.row.top >= 64*target.dpi;
+        };
+        if ((!main_.button && fullSize(main_)) ||
+            ((!side_.button || !side_.editor || !side_.access) && fullSize(side_)))
+            delay = std::min(delay, probeDelay);
+        rediscover_ = Tick() + delay;
+        checkColumns_ = Tick() + (active ? 6500 : 10000);
+        checkRow_ = 0;
+        if (!main_.button && !side_.button) {
+            if (main_.editor && !side_.body) unbound = {main_.row, Bounds(main_.editor), {}};
+            return false;
         }
         return true;
+    }
+
+    SideSlot Side(const Target& target, const RECT& main, const RECT& frame) {
+        if (!side_.body) return {};
+        const RECT body = Bounds(side_.body);
+        if (!Nonempty(body) || body.left < main.right || !Overlaps(body, frame)) throw Unavailable{};
+        SideSlot slot{body};
+        if (!side_.button || !side_.editor || !side_.access) return slot;
+        BOOL offscreen = FALSE;
+        Check(side_.button->get_CurrentIsOffscreen(&offscreen));
+        if (offscreen) throw Unavailable{};
+        const ComposerLayout layout{body, Bounds(side_.editor), Bounds(side_.button)};
+        const RECT access = Bounds(side_.access);
+        auto dock = ModelTracker::Measure(layout.picker, body, &access, target.dpi, target.native);
+        if (!dock || !Nonempty(access) || dock->Left != access.right) return slot;
+        slot.bounds = layout.PlaceRing(*dock, target.dpi);
+        return slot;
     }
 
     // Reading the row and model label costs separate provider calls. When
     // stationary, reuse the committed geometry between 150 ms row samples.
     int Scan(const Target& target, const Fix* previous, bool active, bool fast, bool interacting,
              std::shared_ptr<const Fix>& result, bool& notify) {
-        const RECT model = Bounds(button_);
+        const RECT model = main_.button ? Bounds(main_.button) : RECT{};
         const auto now = Tick();
         BOOL offscreen = FALSE;
-        if (now >= checkRow_) Check(button_->get_CurrentIsOffscreen(&offscreen));
-        if (!Nonempty(model) || offscreen) {
+        if (main_.button && now >= checkRow_) Check(main_.button->get_CurrentIsOffscreen(&offscreen));
+        if (main_.button && (!Nonempty(model) || offscreen)) {
             Forget();
             return 25;
         }
@@ -368,36 +513,54 @@ public:
             if (now < checkRow_) return interacting?10:ModelTracker::PollDelay(active, fast);
         }
 
-        const RECT row = Bounds(body_);
+        const RECT row = Bounds(main_.body);
         // The same button can survive a switch to the single-line prompt.
         // Recheck the editor on each row sample without fetching its text.
-        const ComposerLayout layout{row, editor_ ? Bounds(editor_) : RECT{}, model};
+        const ComposerLayout layout{row, main_.editor ? Bounds(main_.editor) : RECT{}, model};
         RECT access{};
-        if (access_ && FAILED(access_->get_CurrentBoundingRectangle(&access))) access_.Reset();
-        auto geometry = ModelTracker::Measure(model, row, access_ ? &access : nullptr,
-                                              target.dpi, target.native);
+        if (main_.access && FAILED(main_.access->get_CurrentBoundingRectangle(&access))) main_.access.Reset();
+        auto geometry = main_.button ? ModelTracker::Measure(model, row, main_.access ? &access : nullptr,
+                                              target.dpi, target.native) : std::optional<Dock>(Dock{});
         if (!geometry) {
             Forget();
             return 25;
         }
-        if (moved) {
-            const RECT again = Bounds(button_);
+        if (moved && main_.button) {
+            const RECT again = Bounds(main_.button);
             if (!EqualRect(&again, &model)) {
                 motion_.Reset();
                 return ModelTracker::PollDelay(active, true);
             }
         }
         RECT frame{};
-        if (!GetWindowRect(target.window, &frame) || !Overlaps(frame, model))
+        if (!GetWindowRect(target.window, &frame) || !Overlaps(frame, main_.button ? model : row))
             throw Unavailable{};
-        if (layout.Place(*geometry, target.dpi) &&
+        if (previous && !side_.body && previous->layout.body.right != row.right)
+            rediscover_ = std::min(rediscover_, now + 100);
+        SideSlot side;
+        try {
+            side = Side(target, row, frame);
+            // Dismissing a question or editing a queued message can restore
+            // the full picker without replacing the compact editor's parent.
+            // Never wait for the periodic scan to recover that toolbar.
+            if (previous && ((!main_.button && !EqualRect(&row, &previous->layout.body)) ||
+                (side_.body && !side_.button && !EqualRect(&side.body, &previous->side.body)))) {
+                rediscover_ = now;
+            }
+        } catch (const Unavailable&) {
+            // Removing a tab invalidates its UIA nodes between two reads.
+            // Publish the primary immediately, without a stale second target.
+            side_ = {};
+            rediscover_ = now + 125;
+        }
+        if (main_.button && layout.Place(*geometry, target.dpi) &&
             !motion_.Accept(previous ? &previous->geometry : nullptr, *geometry,
                             !EqualRect(&frame, &lastFrame_), target.dpi, now))
             return SelectorMotion::ConfirmMs;
 
         String label;
         ModelChoice choice;
-        if (SUCCEEDED(button_->get_CurrentName(&label.value)))
+        if (main_.button && SUCCEEDED(main_.button->get_CurrentName(&label.value)))
             choice = ModelChoice::ParsePicker(label.view());
         // Discard a read that stalled long enough to age out before delivery.
         if (Tick() - now >= 450) throw Unavailable{};
@@ -408,18 +571,67 @@ public:
                  previous->geometry.ComposerRight != geometry->ComposerRight ||
                  !EqualRect(&layout.editor, &previous->layout.editor) ||
                  !EqualRect(&layout.body, &previous->layout.body) ||
+                 !EqualRect(&side.body, &previous->side.body) ||
+                 !EqualRect(&side.bounds, &previous->side.bounds) ||
                  now - previous->at >= 450 || !choice.Same(previous->sample.Choice);
         const auto wall=UnixMs();
         auto manual=gesture_.match(choice,wall);
         if(!manual&&previous&&previous->manual&&
            (choice.Model.empty()||choice.Same(previous->manual->Choice)||
             partialEffort(choice,previous->manual->Choice)))manual=previous->manual;
-        result = std::make_shared<Fix>(Fix{*geometry, layout, {wall, std::move(choice)}, now, std::move(manual)});
+        result = std::make_shared<Fix>(Fix{*geometry, layout, {wall, std::move(choice)}, now, std::move(manual), side});
         return interacting?10:ModelTracker::PollDelay(active, fast || notify);
     }
 };
 
 } // namespace
+
+std::pair<int,int> ComposerColumns(const std::vector<RECT>& bodies, const std::vector<bool>& tabs) {
+    int left = -1, right = -1;
+    if (!tabs.empty() && tabs.size()!=bodies.size()) return {-1,-1};
+    int tabCount = 0;
+    for (int i = 0; i < int(bodies.size()); ++i) {
+        const auto& r = bodies[i];
+        if (!Nonempty(r)) continue;
+        if (!tabs.empty() && tabs[i]) {
+            ++tabCount;
+            right = i;
+            continue;
+        }
+        if (left < 0 || r.bottom > bodies[left].bottom ||
+            (r.bottom == bodies[left].bottom && r.left < bodies[left].left)) left = i;
+    }
+    if (left < 0) return {-1,-1};
+    const auto& row = bodies[left];
+    // Never promote a side tab, even while the real main tree is absent
+    // or two consecutive tabs coexist during a transition.
+    if (tabCount) return {left,tabCount==1 && bodies[right].left>=row.right ? right : -1};
+    for (int i = 0; i < int(bodies.size()); ++i) {
+        const auto& r = bodies[i];
+        if (!Nonempty(r) || r.bottom <= row.top || r.top >= row.bottom ||
+            (r.left < row.right && r.right > row.left)) continue;
+        if (right < 0 || r.bottom > bodies[right].bottom) right = i;
+    }
+    if (right >= 0 && bodies[right].left < row.left) std::swap(left,right);
+    return {left,right};
+}
+
+RECT ComposerLayout::PlaceRing(const Dock& dock, double dpi) const {
+    if (!(dpi > 0) || !Nonempty(body) || !Nonempty(editor) || !Nonempty(picker) ||
+        !Overlaps(body, editor) || !Overlaps(body, picker) || dock.ComposerRight != body.right ||
+        dock.ModelMid < picker.top || dock.ModelMid >= picker.bottom || dock.Left < body.left) return {};
+    const auto px = [=](double v) { return LONG(std::nearbyint(v*dpi)); };
+    const LONG edge = picker.left - LONG(std::ceil((dock.NativeRing ? 26 : 0)*dock.Scale));
+    const LONG free = edge - dock.Left;
+    const LONG size = std::min(px(32), free - px(2));
+    if (size < px(16)) return {};
+    const LONG x = edge - size - std::min(px(4), (free-size)/2);
+    const LONG y = dock.Center - size/2;
+    RECT ring{x,y,x+size,y+size};
+    if (ring.left < dock.Left || ring.right > body.right || ring.top < body.top ||
+        ring.bottom > body.bottom || ring.top < editor.bottom) return {};
+    return ring;
+}
 
 bool ComposerLayout::CanProbe(double dpi) const {
     // Pixel fallback is only meaningful below a verified editor. In a
@@ -555,7 +767,7 @@ struct ModelTracker::State {
                 bool present = false;
                 int visible = 0;
                 ComposerLayout observed;
-                if (!selector.Bind(*item, present, visible, observed)) {
+                if (!selector.Bind(*item, present, visible, observed, foreground)) {
                     selector.Forget();
                     lock.lock();
                     if (item != target || stopped) continue;
@@ -628,8 +840,9 @@ void ModelTracker::Wake() {
 }
 
 std::shared_ptr<const Dock> ModelTracker::Follow(HWND window, DWORD pid, double dpi,
-                                                  bool native, bool active, ComposerLayout* layout) {
+                                                  bool native, bool active, ComposerLayout* layout, SideSlot* side) {
     if (layout) *layout = {};
+    if (side) *side = {};
     auto& s = *state_;
     std::lock_guard lock(s.mutex);
     if (s.stopped) return {};
@@ -664,6 +877,8 @@ std::shared_ptr<const Dock> ModelTracker::Follow(HWND window, DWORD pid, double 
     }
     if (now - s.latest->at >= 450) return {};
     if (layout) *layout = s.latest->layout;
+    if (side) *side = s.latest->side;
+    if (!Nonempty(s.latest->layout.picker)) return {};
     return std::shared_ptr<const Dock>(s.latest, &s.latest->geometry);
 }
 
@@ -677,7 +892,7 @@ std::optional<RECT> ModelTracker::PickerBounds(HWND window) const {
     auto& s = *state_;
     std::lock_guard lock(s.mutex);
     if (!s.target || s.target->window != window || !s.composer.Visible || !s.latest ||
-        Tick() - s.latest->at >= 450)
+        !Nonempty(s.latest->layout.picker) || Tick() - s.latest->at >= 450)
         return std::nullopt;
     return s.latest->layout.picker;
 }
@@ -687,7 +902,8 @@ std::optional<PickerHistory::Reading> ModelTracker::Selection(HWND window,
     auto& s = *state_;
     std::lock_guard lock(s.mutex);
     if(manual)manual->reset();
-    if (!s.target || s.target->window != window || !s.latest || Tick() - s.latest->at >= 600)
+    if (!s.target || s.target->window != window || !s.latest ||
+        !Nonempty(s.latest->layout.picker) || Tick() - s.latest->at >= 600)
         return std::nullopt;
     if(manual)*manual=s.latest->manual;
     return s.latest->sample;

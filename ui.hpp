@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace pulse::ui {
 using S = std::wstring;
@@ -16,7 +17,7 @@ constexpr Color Text=0xF3F3F5,Sub=0xC0C1C6,Dim=0x9B9CA4,Blue=0x80B1FF,Green=0x8C
 enum Align { Left,Center,Right };
 enum Action { Noop,Go,Pin,Collapse,Refresh,SelectSession,SelectInline,SelectSide,SelectBottom,
               ToggleLogin,ToggleCodex,ExitApp,SetGuard,ClearGuard,FilterAgent,AgentPage,ToggleTrend,SwitchWeek,
-              UsageTab,SwitchPeriod,WorkspacePage,ShowMenu };
+              UsageTab,SwitchPeriod,WorkspacePage,ShowMenu,CloseSide,ExpandSide };
 struct State {
     int page=0,filter=0,agentPage=0;
     bool pinned=false,follow=true,bottom=false,login=false,trend=false,previous=false;
@@ -37,7 +38,7 @@ struct Op {
     S str;Align align=Left;bool bold=false;
     int hit=-1;
     std::vector<Point> points;
-    bool bezier=false;
+    bool bezier=false,flatEnds=false;
 };
 struct Canvas {
     std::vector<Op> ops;
@@ -65,10 +66,23 @@ double notice(Canvas& c,const View& v); // width 328; includes background
 S noticeText(const View& v);
 double flyout(Canvas& c,const View& v,int id,int64_t nowMs); // width 328; includes background
 void strip(Canvas& c,const View& v,double width,double height,int pitch,int highlight,bool embedded,int64_t nowMs);
+void sideRing(Canvas& c,const SideUsage* usage,double size,bool highlight);
+constexpr int SidePeekWidth=180,SideDetailWidth=224;
+double sideCard(Canvas& c,const SideUsage* usage,double width,bool details,bool below=false);
 void weekBar(Canvas& c,double x,double y,double w,double h,double percent,const Week* week);
 S outcome(const Week& w);
 void spark(Canvas& c,double x,double y,double w,double h,const Log& l);
 double measure(const S& s,double size,bool bold=false);
+// Share a memory DC and fonts while laying out a batch of labels. The
+// owner is always scoped to the layout, never to a thread or application.
+class TextMetrics {
+    struct Impl;
+    std::unique_ptr<Impl> impl;
+public:
+    TextMetrics();
+    ~TextMetrics();
+    double width(const S& s,double size,bool bold=false) const;
+};
 S format(double n); S pct(double n); S rate(double n); S timeMs(double n); S num(int64_t n);
 S local(int64_t ms,const S& fmt); S leftTime(int64_t seconds); S model(S m);
 const WindowLimit* mainLimit(const View& v);

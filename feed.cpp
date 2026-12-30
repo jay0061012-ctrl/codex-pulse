@@ -1,5 +1,6 @@
 #include "feed.hpp"
 #include "layout.hpp"
+#include "side_route.hpp"
 
 namespace pulse {
 Feed::Feed(const std::wstring& root,HWND to,UINT msg):home(root),target(to),message(msg),worker([this]{run();}){}
@@ -34,7 +35,7 @@ void Feed::run(){
             q=std::move(queued);
         }
         auto u=std::make_unique<Update>();
-        u->revision=q->revision;u->host=q->host;u->pid=q->pid;
+        u->revision=q->revision;u->host=q->host;u->pid=q->pid;u->sideEpoch=q->sideEpoch;
         try{
             if(!db||q->reload){db.reset();db=std::make_unique<Catalog>(home);}
             auto& reader=routes[q->pid];
@@ -50,14 +51,20 @@ void Feed::run(){
                 u->pool=u->route?reader.Pool(q->host):local;
             };
             locate();
+            auto sideRoute=[&]() -> std::wstring {
+                if(!q->sideEpoch||u->settings||u->draft||!u->route||u->route->empty())return {};
+                return ActiveSideRoute(home,*u->route);
+            };
             const int64_t now=ui::nowMs();
             const auto tick=GetTickCount64();
             const bool nav=u->route!=q->route||u->draft!=q->draft;
             const bool full=tick>=nextFull||q->reload||nav||!q->current;
             bool refresh=q->force||q->reload||nav||!q->current||minute!=now/60000;
+            std::wstring scannedSide;
             if(full){
                 nextFull=tick+1500;
-                refresh=db->Refresh(u->route.value_or(L""))||refresh;
+                scannedSide=sideRoute();
+                refresh=db->Refresh(u->route.value_or(L""),scannedSide)||refresh;
                 locate();
                 refresh=refresh||u->route!=q->route||u->draft!=q->draft;
             }else if(!u->settings&&u->route&&q->current){
@@ -71,6 +78,13 @@ void Feed::run(){
                     u->view=std::make_shared<View>(db->Read(chosen,now,u->route,u->route?&visited:nullptr));
                 }else{u->view=std::make_shared<View>();u->view->Desktop=true;}
                 if(!u->settings&&!nav&&!u->view->Manual)u->view->Picker=q->picker;
+            }
+            // A scan or dashboard rebuild can span a tab switch. Resolve
+            // the selection last, independently of any pinned main view.
+            const auto selected=sideRoute();
+            if(!selected.empty()){
+                u->side=selected==scannedSide ? db->ReadSide(*u->route,selected)
+                                             : db->RefreshSide(*u->route,selected);
             }
         }catch(...){u->failed=true;}
         {

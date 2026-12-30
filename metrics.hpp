@@ -37,6 +37,14 @@ struct UsageTotal {
         Requests += requests;
     }
 };
+
+// Only this conversation's counters cross to the side card. No account
+// rollups, agent graph, transcript, history or dashboard pin is involved.
+struct SideUsage {
+    std::wstring Id;
+    Tokens Sum, Last;
+    int64_t Requests{}, Context{}, Window{};
+};
 using UsageTotals = std::array<UsageTotal, UsagePeriods>;
 struct Workspace {
     std::wstring Path;
@@ -124,7 +132,7 @@ struct Log {
     double GenSeconds{}, GenOutput{};
     std::wstring Label() const;
 
-    std::wstring ParentId, AgentPath, EndState;
+    std::wstring ParentId, AgentPath, EndState, ForkedFrom;
     TurnRoute Route;
     std::shared_ptr<const TurnRoute> PreviousIssue;
     std::shared_ptr<const FingerprintChange> PreviousChange;
@@ -147,8 +155,8 @@ struct Log {
     std::shared_ptr<Log> Snapshot() const;
 
 private:
-    int64_t boundary{}, modelStart{}, turnOutput{}, lastCumulative{}, lastEvent{}, startedWindow{};
-    bool records{};
+    int64_t boundary{}, modelStart{}, turnOutput{}, lastCumulative{}, lastEvent{}, startedWindow{}, countAt{};
+    bool records{}, inheritedFork{};
     // The response string is stored once in Samples. Always compare IDs on
     // a hash collision, including collisions across conversations.
     std::vector<size_t> seen;
@@ -197,7 +205,9 @@ public:
     ~Catalog();
     Catalog(const Catalog&) = delete;
     Catalog& operator=(const Catalog&) = delete;
-    bool Refresh(std::wstring visibleId = L"");
+    bool Refresh(std::wstring visibleId = L"", const std::wstring& sideId = L"");
+    std::optional<SideUsage> RefreshSide(const std::wstring& owner, const std::wstring& id);
+    std::optional<SideUsage> ReadSide(const std::wstring& owner, const std::wstring& id) const;
     bool RefreshRoute(const View& shown, const std::wstring& route);
     View Read(std::wstring selected, int64_t nowMs,
               std::optional<std::wstring> route = std::nullopt,

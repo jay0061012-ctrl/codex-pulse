@@ -46,6 +46,19 @@ bool matchesHost(const Frame& frame, bool isolated) {
            (!isolated || (pid == GetCurrentProcessId() && !IsWindowVisible(frame.parent)));
 }
 
+// The two strips share a parent. A sibling strip above this one is already
+// in the right layer. Raising both to HWND_TOP on every frame causes churn.
+bool needsRaise(HWND child) {
+    HWND above = GetWindow(child, GW_HWNDPREV);
+    if (!above) return false;
+    DWORD pid{};
+    GetWindowThreadProcessId(above, &pid);
+    if (pid == GetCurrentProcessId() &&
+        GetClassLongPtrW(above, GCW_ATOM) == GetClassLongPtrW(child, GCW_ATOM))
+        above = GetWindow(above, GW_HWNDPREV);
+    return above != nullptr;
+}
+
 // The icons have already been rasterized. A small WARP device can transfer
 // them without a separate hardware driver context for this process.
 class Composition {
@@ -130,7 +143,7 @@ bool clipForTest(HWND child) {
 
 struct InlineControl::Impl {
     Mouse mouse;
-    const bool isolated;
+    const bool isolated, single;
     std::atomic<HWND> exposed{nullptr};
     std::unique_ptr<void, decltype(&CloseHandle)> wake{CreateEventW(nullptr, FALSE, FALSE, nullptr), CloseHandle};
     std::mutex gate;
@@ -147,7 +160,7 @@ struct InlineControl::Impl {
     POINT down{};
     double strideAtPress{}, dpiAtPress{};
 
-    Impl(Mouse callback, bool test) : mouse(std::move(callback)), isolated(test) {
+    Impl(Mouse callback, bool test, bool ring) : mouse(std::move(callback)), isolated(test), single(ring) {
         if (!wake) throw std::runtime_error("Cannot create inline event");
         worker = std::thread([this] { run(); });
     }
@@ -167,6 +180,11 @@ struct InlineControl::Impl {
         if (!isolated && GetCapture() == h) ReleaseCapture();
     }
 
+    int chipAt(POINT pt) const {
+        if (single) return PtInRect(&original, pt) ? 1 : 0;
+        return HoverState::ChipAt(pt, original, strideAtPress);
+    }
+
     void pointer(HWND h, UINT msg, WPARAM keys, LPARAM coords) {
         POINT client{GET_X_LPARAM(coords), GET_Y_LPARAM(coords)};
         POINT pt = client;
@@ -182,7 +200,7 @@ struct InlineControl::Impl {
             down = pt;
             strideAtPress = displayed.stride;
             dpiAtPress = displayed.dpi;
-            pressed = HoverState::ChipAt(pt, original, strideAtPress);
+            pressed = chipAt(pt);
             if (!pressed) cancel(h);
             else if (!isolated) SetCapture(h);
             return;
@@ -193,8 +211,7 @@ struct InlineControl::Impl {
             return;
         }
         const int id = pressed;
-        bool valid = HoverState::Clicked(id, HoverState::ChipAt(pt, original, strideAtPress),
-                                         down, pt, dpiAtPress);
+        bool valid = HoverState::Clicked(id, chipAt(pt), down, pt, dpiAtPress);
         if (msg == WM_MOUSEMOVE && valid) return;
         cancel(h);
         if (msg == WM_LBUTTONUP && valid && mouse) mouse(h, msg, pt, id);
@@ -293,8 +310,10 @@ struct InlineControl::Impl {
                 return true;
             }
         }
-        if (!frame.samePlace(displayed) || (!isolated && (!IsWindowVisible(child) || GetWindow(child, GW_HWNDPREV)))) {
+        const bool raise = needsRaise(child);
+        if (!frame.samePlace(displayed) || raise || (!isolated && !IsWindowVisible(child))) {
             UINT flags = SWP_NOACTIVATE | (isolated ? SWP_HIDEWINDOW : SWP_SHOWWINDOW);
+            if (!raise) flags |= SWP_NOZORDER;
             if (!SetWindowPos(child, HWND_TOP, frame.x, frame.y, frame.width, frame.height, flags)) {
                 release();
                 return true;
@@ -311,9 +330,13 @@ struct InlineControl::Impl {
         HANDLE event = wake.get();
         for (;;) {
             DWORD status = MsgWaitForMultipleObjectsEx(1, &event, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            if (status == WAIT_FAILED || (status == WAIT_OBJECT_0 && !flush())) break;
+            if (status == WAIT_FAILED) break;
+            // MWMO_INPUTAVAILABLE can report queued input even when the event
+            // is also signaled. Check it explicitly before another input batch.
+            if ((status == WAIT_OBJECT_0 || WaitForSingleObject(event, 0) == WAIT_OBJECT_0) && !flush()) break;
             MSG msg{};
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            constexpr int batch = 32;
+            for (int i = 0; i < batch && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -323,8 +346,8 @@ struct InlineControl::Impl {
     }
 };
 
-InlineControl::InlineControl(Mouse mouse, bool isolatedTest)
-    : impl_(std::make_unique<Impl>(std::move(mouse), isolatedTest)) {}
+InlineControl::InlineControl(Mouse mouse, bool isolatedTest, bool single)
+    : impl_(std::make_unique<Impl>(std::move(mouse), isolatedTest, single)) {}
 InlineControl::~InlineControl() = default;
 
 void InlineControl::Present(HWND parent, DWORD pid, RECT bounds, double stridePx,

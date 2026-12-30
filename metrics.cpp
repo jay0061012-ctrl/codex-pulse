@@ -67,11 +67,18 @@ std::optional<int64_t> timestamp(string_view s) {
     return (ticks - 116444736000000000LL) / 10000 - 60000LL * minutes;
 }
 
+// Prefer the session's own property to same-named fields in tool schemas.
+// Keep the legacy lookup for nested or partially elided header formats.
+Node headerString(Node p, string_view key, string_view literal) {
+    auto field = p[key];
+    return field.raw().empty() ? p.findLiteral(literal) : field;
+}
+
 // Preserve the account grouping used by earlier builds without retaining
 // the two raw identifiers in the catalog or a dashboard snapshot.
 wstring accountKey(Node p) {
-    auto key = json::utf8(p.findLiteral("\"creator_account_id\"").str() + L"|" +
-                          p.findLiteral("\"creator_user_id\"").str());
+    auto key = json::utf8(headerString(p,"creator_account_id","\"creator_account_id\"").str() + L"|" +
+                          headerString(p,"creator_user_id","\"creator_user_id\"").str());
     if (key == "|") return {};
     unsigned char digest[32]{};
     const auto status = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
@@ -167,7 +174,7 @@ std::shared_ptr<Log> Log::Snapshot() const {
     s->Samples = Samples; s->Ttft = Ttft; s->Quota = Quota;
     s->Compressions = Compressions; s->Sum = Sum; s->Last = Last;
     s->GenSeconds = GenSeconds; s->GenOutput = GenOutput;
-    s->ParentId = ParentId; s->AgentPath = AgentPath; s->EndState = EndState;
+    s->ParentId = ParentId; s->AgentPath = AgentPath; s->EndState = EndState; s->ForkedFrom = ForkedFrom;
     s->Route = Route; s->PreviousIssue = PreviousIssue; s->PreviousChange = PreviousChange;
     s->HistoryLines = HistoryLines; s->LineNumber = LineNumber;
     return s;
@@ -295,13 +302,21 @@ void Log::Line(string_view bytes) {
         if (Account.empty()) Account = L"?" + (Id.empty() ? FilePath : Id);
         Directory = directory(p["cwd"].str());
         auto source = p["source"].raw();
-        auto sub = p.findLiteral("\"thread_source\"").raw();
+        auto sub = headerString(p,"thread_source","\"thread_source\"").raw();
         Child = (!sub.empty() && sub != "user" && sub != "agent_created_thread") ||
                 p.findLiteral("\"subagent\"").object();
         if (Child) {
             ParentId = p.findLiteral("\"parent_thread_id\"").str();
             AgentPath = p.findLiteral("\"agent_path\"").str();
             HistoryLines = p.findLiteral("\"subagent_history_start_ordinal\"").integer();
+        } else if (sub == "user") {
+            // forked_from_ordinal_exclusive belongs to the parent file.
+            // Unlike a subagent history marker it is not a local offset.
+            ForkedFrom = p["forked_from_id"].str();
+            if (!ForkedFrom.empty()) {
+                if (p["attached_thread"].isFalse()) ForkedFrom.clear();
+                else inheritedFork = p["forked_from_ordinal_exclusive"].integer() > 0;
+            }
         }
         Cli = source == "exec" || source == "cli";
         return;
@@ -338,9 +353,16 @@ void Log::Line(string_view bytes) {
     int64_t at = *stamp;
     if ((type == "turn_aborted" || type == "task_complete") && !Belongs(p["turn_id"].str())) return;
     wstring thread;
-    if (type == "token_usage_record") {
+    if (type == "token_usage_record" || type == "token_count" || type == "task_started" ||
+        type == "compacted" || type == "task_complete" || type == "turn_aborted") {
         thread = p["thread_id"].str();
         if (!thread.empty() && thread != Id) return;
+    }
+    if (type == "token_count") {
+        if (!Belongs(p["turn_id"].str())) return;
+        // A positive parent ordinal is evidence of inherited history. An
+        // anonymous snapshot before the first local event is not a request.
+        if (inheritedFork && thread.empty() && !Turns && Samples.empty()) return;
     }
     At = std::max(at, At);
     if (type == "task_started") {
@@ -401,6 +423,8 @@ void Log::Line(string_view bytes) {
     if (type == "token_usage_record") {
         const auto usage = p["usage"];
         if (!usage.object()) return;
+        const auto t = tokens(usage);
+        if (!t.Input && !t.Output) return; // Do not claim the ID of a later valid record.
         if (!records && !Samples.empty()) {
             Samples.clear();
             seen.clear();
@@ -411,7 +435,7 @@ void Log::Line(string_view bytes) {
         records = true;
         auto id = p["response_id"].str();
         ResponseKey key = id.empty() ? ResponseKey(Id + L":" + std::to_wstring(at)) : ResponseKey(id);
-        if (!id.empty() && Seen(key)) return;
+        if (Seen(key)) return;
         auto turn = p["turn_id"].str();
         bool current = Belongs(turn);
         if (current) {
@@ -419,7 +443,7 @@ void Log::Line(string_view bytes) {
             RecordResponse(model, thread, turn, id, p["system_fingerprint"].str(), at);
             Identify(model);
         }
-        Add(tokens(usage), std::move(key), at, current);
+        Add(t, std::move(key), at, current);
         return;
     }
 
@@ -440,13 +464,19 @@ void Log::Line(string_view bytes) {
     }
     auto info = p["info"];
     if (info.object()) {
+        // Quota snapshots above have their own clock. A delayed count
+        // cannot move the current response/window back to an older turn.
+        if (at < Started || at < lastEvent || at < countAt) return;
+        auto last = tokens(info["last_token_usage"]);
+        if (records && (last.Input || last.Output) &&
+            (last.Input != Last.Input || last.Output != Last.Output)) return;
+        countAt = at;
         auto w = info["model_context_window"].integer();
         if (w > 0) { Window = w; startedWindow = 0; }
-        auto last = tokens(info["last_token_usage"]);
         auto total = info["total_token_usage"]["total_tokens"].integer();
         if (!records && total > lastCumulative && last.Total() > 0)
             Add(last, Id + L"-" + std::to_wstring(total), at);
-        if (last.Total() > 0 && (!records || last.Total() == Last.Total())) Context = last.Total();
+        if (last.Total() > 0) Context = last.Total();
         lastCumulative = total;
     }
     if (modelStart == 0) boundary = at;
@@ -456,12 +486,13 @@ namespace {
 
 struct File {
     HANDLE handle;
+    BY_HANDLE_FILE_INFORMATION info{};
     int64_t length = -1;
     explicit File(const wstring& path)
         : handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
                  FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr)) {
-        LARGE_INTEGER size{};
-        if (handle != INVALID_HANDLE_VALUE && GetFileSizeEx(handle, &size)) length = size.QuadPart;
+        if (handle != INVALID_HANDLE_VALUE && GetFileInformationByHandle(handle, &info))
+            length = (static_cast<int64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     }
     ~File() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
     File(const File&) = delete;
@@ -475,39 +506,64 @@ struct FileCursor {
     // Inline images and tool output may span many buffers. The fields we
     // need are at the start, or at the end after a long text/metadata field.
     static constexpr size_t head = 16384, tail = 2048;
+    size_t limit = head;
+    static bool structured(string_view first) {
+        if (first.substr(0,3) == "\xef\xbb\xbf") first.remove_prefix(3);
+        auto row = Node(first);
+        auto kind = row["type"].raw();
+        if (kind == "event_msg") kind = row["payload"]["type"].raw();
+        return kind == "session_meta" || kind == "token_usage_record" || kind == "token_count";
+    }
     void append(string_view chunk) {
-        if (pending.size() < head) {
-            size_t n = std::min(head - pending.size(), chunk.size());
+        if (pending.empty()) limit = head;
+        auto fill = [&] {
+            if (pending.size() >= limit) return;
+            size_t n = std::min(limit - pending.size(), chunk.size());
             pending.append(chunk.data(), n);
             chunk.remove_prefix(n);
+        };
+        fill();
+        if (limit == head && pending.size() == head) {
+            // A session header may place the owner between long tool
+            // schemas and instructions. Preserve structured records intact
+            // up to 1 MiB without enlarging the ordinary transcript buffer.
+            if (structured(pending)) {
+                limit = 1024 * 1024;
+                fill();
+            }
         }
         if (chunk.empty()) return;
         if (chunk.size() >= tail) {
-            pending.resize(head);
+            pending.resize(limit);
             chunk.remove_prefix(chunk.size() - tail);
-        } else if (pending.size() + chunk.size() > head + tail) {
-            pending.erase(head, pending.size() + chunk.size() - head - tail);
+        } else if (pending.size() + chunk.size() > limit + tail) {
+            pending.erase(limit, pending.size() + chunk.size() - limit - tail);
         }
         pending.append(chunk.data(), chunk.size());
     }
 };
 
 using Buffer = std::array<char, 131072>;
+struct ScanResult {
+    bool changed = false;
+    DWORD buffered = 0;
+};
 
 // Keep the physical cursor separate from the last committed newline. A
 // polling tick that sees a partial line need not read the same bytes again.
 template<class Consume>
-bool scan(const File& f, FileCursor& cursor, Buffer& buffer, Consume consume) {
-    if (f.length <= cursor.pos) return false;
+ScanResult scan(const File& f, FileCursor& cursor, Buffer& buffer, Consume consume) {
+    if (f.length <= cursor.pos) return {};
     LARGE_INTEGER start{};
     start.QuadPart = cursor.pos;
     if (!SetFilePointerEx(f.handle, start, nullptr, FILE_BEGIN)) throw std::runtime_error("seek");
-    bool changed = false;
+    ScanResult result;
     while (cursor.pos < f.length) {
         DWORD count = 0;
         DWORD request = static_cast<DWORD>(std::min<int64_t>(buffer.size(), f.length - cursor.pos));
         if (!ReadFile(f.handle, buffer.data(), request, &count, nullptr)) throw std::runtime_error("read");
         if (!count) break;
+        result.buffered = count;
         const char* p = buffer.data();
         const char* end = p + count;
         while (p < end) {
@@ -515,31 +571,82 @@ bool scan(const File& f, FileCursor& cursor, Buffer& buffer, Consume consume) {
             string_view part(p, (eol ? eol : end) - p);
             cursor.pos += static_cast<int64_t>(part.size()) + (eol ? 1 : 0);
             if (!eol) { cursor.append(part); break; }
-            if (cursor.pending.empty() && part.size() <= FileCursor::head + FileCursor::tail)
+            if (cursor.pending.empty() && (part.size() <= FileCursor::head + FileCursor::tail ||
+                FileCursor::structured(part.substr(0, FileCursor::head))))
                 consume(part, cursor.pos);
             else {
                 cursor.append(part);
                 consume(cursor.pending, cursor.pos);
                 cursor.pending.clear();
             }
-            changed = true;
+            result.changed = true;
             p = eol + 1;
         }
     }
     // Avoid retaining a large allocation per file after a split image.
     if (cursor.pending.empty() && cursor.pending.capacity() > 1024) std::string{}.swap(cursor.pending);
-    return changed;
+    return result;
 }
 
 struct Entry {
     Log log;
     FileCursor cursor;
-    FILETIME created{};
-    bool present = false;
+    FILETIME created{}, written{};
+    DWORD volume{};
+    uint64_t fileId{};
+    size_t checkpoint{};
+    bool present = false, readable = false;
 
-    bool update(const File& f, Buffer& buffer) {
-        if (cursor.pos > f.length) cursor = {log.Offset, {}};
-        return scan(f, cursor, buffer, [&](string_view line, int64_t offset) {
+    // Truncate + rewrite can finish between two polls, even with the same
+    // file ID and length. Check the previous prefix including any partial
+    // line. For long files bound this to the header and the last 4 KiB.
+    static constexpr int64_t probeSize = 8192;
+    static size_t probe(const File& f, int64_t pos, Buffer& buffer, DWORD buffered = 0) {
+        auto read = [&](int64_t offset, DWORD n, char* dst) {
+            LARGE_INTEGER where{};
+            where.QuadPart = offset;
+            DWORD count{};
+            if (!SetFilePointerEx(f.handle, where, nullptr, FILE_BEGIN) ||
+                !ReadFile(f.handle, dst, n, &count, nullptr) || count != n)
+                throw std::runtime_error("rollout continuity");
+        };
+        // On a single read of the entire file, use the exact bytes we just
+        // parsed. The two ranges overlap for files slightly over 8 KiB.
+        if (pos == buffered) {
+            if (pos > probeSize)
+                std::memmove(buffer.data() + probeSize/2, buffer.data() + pos - probeSize/2, probeSize/2);
+        } else if (pos <= probeSize) read(0, static_cast<DWORD>(pos), buffer.data());
+        else {
+            read(0, probeSize/2, buffer.data());
+            read(pos - probeSize/2, probeSize/2, buffer.data() + probeSize/2);
+        }
+        return std::hash<string_view>{}({buffer.data(), static_cast<size_t>(std::min(pos,probeSize))});
+    }
+
+    bool update(const File& f, Buffer& buffer, bool active = false) {
+        const auto& info = f.info;
+        const uint64_t identity = (uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+        bool reset = !readable || fileId != identity || volume != info.dwVolumeSerialNumber ||
+                     CompareFileTime(&created, &info.ftCreationTime) || f.length < cursor.pos;
+        readable = false;
+        if (!reset && cursor.pos) {
+            const bool modified = CompareFileTime(&written, &info.ftLastWriteTime) != 0;
+            if (f.length == cursor.pos && modified && cursor.pos > probeSize) reset = true;
+            // An open writer may not publish a new timestamp until close.
+            // Recheck the same bounded prefix and tail for visible chats,
+            // including files whose history already exceeds 8 KiB.
+            else if (active || f.length != cursor.pos || modified)
+                reset = probe(f, cursor.pos, buffer) != checkpoint;
+        }
+        if (reset) {
+            Log next;
+            next.FilePath = std::move(log.FilePath);
+            next.Archived = log.Archived;
+            log = std::move(next);
+            cursor = {};
+        }
+        const auto previous = cursor.pos;
+        const auto result = scan(f, cursor, buffer, [&](string_view line, int64_t offset) {
             // The fork marker is an ordinal of physical lines, including
             // copied parent records, blank lines and events we do not parse.
             ++log.LineNumber;
@@ -549,6 +656,20 @@ struct Entry {
             }
             log.Offset = offset;
         });
+        if (cursor.pos != f.length) throw std::runtime_error("rollout changed during scan");
+        if (previous != cursor.pos) checkpoint = probe(f, cursor.pos, buffer, result.buffered);
+        created = info.ftCreationTime;
+        written = info.ftLastWriteTime;
+        volume = info.dwVolumeSerialNumber;
+        fileId = identity;
+        readable = true;
+        return reset || result.changed;
+    }
+
+    std::optional<SideUsage> side(const wstring& owner, const wstring& id) const {
+        if (!readable || log.Id != id || log.Archived || log.Child || log.Cli || log.ForkedFrom != owner)
+            return {};
+        return SideUsage{id, log.Sum, log.Last, int64_t(log.Samples.size()), log.Context, log.Window};
     }
 };
 
@@ -679,6 +800,21 @@ struct Catalog::Storage {
     int64_t lastIndex = 0;
     FILETIME indexWrite{};
 
+    Entry* sideEntry(const wstring& owner, const wstring& id) {
+        if (owner.empty() || id.empty() || owner == id) return nullptr;
+        // A desktop account can change between opening a parent and
+        // forking the side chat. Match its own header and never merge.
+        Entry* match = nullptr;
+        for (auto& pair : files) {
+            auto& entry = pair.second;
+            if (entry.log.Archived || entry.log.Id != id) continue;
+            if (match || entry.log.Child || entry.log.Cli || entry.log.ForkedFrom != owner)
+                return nullptr;
+            match = &entry;
+        }
+        return match;
+    }
+
     bool readRoute(const wstring& path, const wstring& id) {
         auto it = files.find(path);
         if (it == files.end()) return false;
@@ -686,7 +822,7 @@ struct Catalog::Storage {
         const auto& log = entry.log;
         if (log.Id != id || log.Archived) return false;
         File file(path);
-        if (file.length <= entry.cursor.pos) return false;
+        if (file.length < 0) return false;
         auto previous = log.Route.Reply.Model;
         const auto redirected = log.Route.RedirectAt;
         const bool previousChange = log.Route.Change.has_value();
@@ -698,7 +834,7 @@ struct Catalog::Storage {
             return false;
         }
         pendingRefresh = true;
-        return turns != log.Turns || previous != log.Route.Reply.Model ||
+        return log.Id != id || turns != log.Turns || previous != log.Route.Reply.Model ||
                redirected != log.Route.RedirectAt || previousChange != log.Route.Change.has_value();
     }
 
@@ -754,7 +890,7 @@ bool Catalog::RefreshRoute(const View& shown, const wstring& route) {
     return changed;
 }
 
-bool Catalog::Refresh(wstring visibleId) {
+bool Catalog::Refresh(wstring visibleId, const wstring& sideId) {
     auto& db = *storage;
     bool changed = std::exchange(db.pendingRefresh, false);
     int oldErrors = std::exchange(Errors, 0);
@@ -766,23 +902,20 @@ bool Catalog::Refresh(wstring visibleId) {
             auto& entry = it->second;
             auto& log = entry.log;
             entry.present = true;
-            bool replaced = fresh || CompareFileTime(&entry.created, &item.ftCreationTime) != 0;
+            if (fresh) {
+                log.FilePath = name;
+                log.Archived = archived;
+            }
+            const bool foreground = !log.Id.empty() && (log.Id == visibleId || log.Id == sideId);
             auto size = (static_cast<int64_t>(item.nFileSizeHigh) << 32) | item.nFileSizeLow;
             // A writer can keep a file open long after appending data. Only
             // trust directory sizes for older, unchanged historical records.
-            if (!replaced && !log.Running && log.Id != visibleId && log.Offset &&
-                size == entry.cursor.pos) return;
+            if (entry.readable && !log.Running && !foreground && log.Offset && size == entry.cursor.pos &&
+                !CompareFileTime(&entry.created, &item.ftCreationTime) &&
+                !CompareFileTime(&entry.written, &item.ftLastWriteTime)) return;
             File file(name);
-            if (file.length < 0) { ++Errors; return; }
-            if (replaced || file.length < log.Offset) {
-                log = Log{};
-                log.FilePath = name;
-                log.Archived = archived;
-                entry.created = item.ftCreationTime;
-                entry.cursor = {};
-                changed = true;
-            }
-            try { changed |= entry.update(file, db.buffer); }
+            if (file.length < 0) { entry.readable = false; ++Errors; return; }
+            try { changed |= entry.update(file, db.buffer, foreground); }
             catch (const std::runtime_error&) { ++Errors; }
         };
         enumerate(path, visit, Errors);
@@ -793,6 +926,30 @@ bool Catalog::Refresh(wstring visibleId) {
     }
     changed |= db.updateTitles(Home);
     return changed || Errors != oldErrors;
+}
+
+std::optional<SideUsage> Catalog::ReadSide(const wstring& owner, const wstring& id) const {
+    const auto* entry = storage->sideEntry(owner,id);
+    return entry ? entry->side(owner,id) : std::nullopt;
+}
+
+std::optional<SideUsage> Catalog::RefreshSide(const wstring& owner, const wstring& id) {
+    auto& db = *storage;
+    auto* entry = db.sideEntry(owner,id);
+    if (!entry) return {};
+    File file(entry->log.FilePath);
+    if (file.length < 0) {
+        entry->readable = false;
+        db.pendingRefresh = true;
+        return {};
+    }
+    try {
+        db.pendingRefresh |= entry->update(file,db.buffer,true);
+    } catch (const std::runtime_error&) {
+        db.pendingRefresh = true;
+        return {};
+    }
+    return entry->side(owner,id); // Recheck identity after a possible replacement.
 }
 
 View Catalog::Read(wstring selected, int64_t nowMs, std::optional<wstring> route,

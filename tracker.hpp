@@ -4,6 +4,8 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <utility>
+#include <vector>
 #include "dock.hpp"
 #include "routing.hpp"
 
@@ -22,12 +24,35 @@ struct InlineSlot {
     int pitch{};
 };
 
+// The ring and its popup follow the same physical composer. A present body
+// with empty bounds is a second column with no safe target at this instant.
+struct SideSlot {
+    RECT body{}, bounds{};
+};
+
+// The optional flags come from the tab ancestors, independent of focus
+// and vertical position. Older builds without tab markers use geometry.
+std::pair<int,int> ComposerColumns(const std::vector<RECT>& bodies,
+                                   const std::vector<bool>& tabs = {});
+
+// A compact composer may stay open for minutes, or be replaced on the next
+// frame. Retry an incomplete pair quickly, then return to the normal cadence.
+struct ComposerRefresh {
+    int retries = 0;
+    int Delay(bool active, bool incomplete) {
+        if (!incomplete) retries = 0;
+        else if (retries < 3) return 250 << retries++;
+        return active ? 2500 : 6500;
+    }
+};
+
 // All three bounds are from the same composer. An empty layout is never
 // permission to reuse an older strip, including one restored from disk.
 struct ComposerLayout {
     RECT body{}, editor{}, picker{};
     bool CanProbe(double dpi) const;
     std::optional<InlineSlot> Place(const Dock& dock, double dpi) const;
+    RECT PlaceRing(const Dock& dock, double dpi) const;
 };
 
 class ModelTracker {
@@ -42,7 +67,7 @@ public:
     void Wake();
     void Dispose();
     std::shared_ptr<const Dock> Follow(HWND window, DWORD pid, double dpi, bool native, bool active,
-                                       ComposerLayout* layout = nullptr);
+                                       ComposerLayout* layout = nullptr, SideSlot* side = nullptr);
     bool HasComposer() const;
     // Complete button bounds in physical screen pixels, from the accepted UIA sample.
     std::optional<RECT> PickerBounds(HWND window) const;

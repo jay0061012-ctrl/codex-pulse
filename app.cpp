@@ -12,6 +12,24 @@ namespace {
 int64_t tickMs(){return static_cast<int64_t>(GetTickCount64());}
 int px(double v){return int(std::nearbyint(v));}
 int fit(int n,int a,int b){return std::clamp(n,a,std::max(a,b));}
+RECT sideViewport(SideSlot slot,RECT area,double dpi,bool details=false){
+    const int gap=px(8*dpi),minimum=px(44*dpi);
+    RECT r{std::max(slot.body.left,area.left),area.top+px(48*dpi),
+           std::min(slot.body.right,area.right),std::min(area.bottom,slot.body.top)-gap};
+    if(width(r)<px(150*dpi)||IsRectEmpty(&slot.bounds)||slot.bounds.left<r.left||
+       slot.bounds.right>r.right||slot.bounds.top<area.top||slot.bounds.bottom>area.bottom)return {};
+    // A raised composer may have room only below it. Keep preview and
+    // details on the same side, with the editor clear in either direction.
+    if(height(r)<minimum){
+        r.top=std::max(r.top,slot.body.bottom+gap);
+        r.bottom=area.bottom-gap;
+        if(height(r)<minimum)return {};
+    }
+    const int w=std::min(px((details?SideDetailWidth:SidePeekWidth)*dpi),width(r));
+    r.left=fit((slot.bounds.left+slot.bounds.right-w)/2,r.left,r.right-w);
+    r.right=r.left+w;
+    return r;
+}
 HWND notifyWindow=nullptr;
 void CALLBACK foreground(HWINEVENTHOOK,DWORD,HWND,LONG,LONG,DWORD,DWORD){
     if(notifyWindow)PostMessageW(notifyWindow,WM_APP+13,0,0);
@@ -36,7 +54,7 @@ App::~App(){
     if(hook)UnhookWinEvent(hook);
     if(notifyWindow==panel.hwnd)notifyWindow=nullptr;
     for(Pane* p:{&panel,&mini,&card,&toast,&tip}){p->dispatch={};p->hide();}
-    bar.reset();tracker.reset();feed.reset();
+    bar.reset();sideBar.reset();tracker.reset();feed.reset();
 }
 void App::createWindows(){
     for(Pane* p:{&panel,&mini,&card,&toast,&tip}){
@@ -88,6 +106,7 @@ void App::resetAnchor(){
     resetHover();dock.Reset();probe.Reset();filter.Clear();aligned=false;hadSelector=false;lastAuto.reset();
     nextAlign=0;lastFrame={};birth=0;cached.clear();pending.clear();
     if(bar)bar->Clear();
+    presentSide({});
     if(tracker)tracker->Follow(nullptr,0,1,false,false);
     if(host&&!test)restore();
 }
@@ -135,19 +154,21 @@ void App::position(){
     if(state.follow){
         mini.hide();
         std::optional<InlineSlot> placement;
+        SideSlot side;
         if(anchored&&!settings){
             if(!EqualRect(&r,&lastFrame)||frameDpi!=dpi){
                 if(aligned&&!IsRectEmpty(&lastFrame))dock.Reframe(lastFrame,r,dpi/frameDpi);
+                if(shown==SideChip)cardStamp=-1;
                 lastFrame=r;frameDpi=dpi;filter.Clear();nextAlign=0;
             }
             ComposerLayout layout;
-            auto native=usage.Read();auto fix=tracker->Follow(host,hostPid,dpi,native.value_or(dock.NativeRing),active,&layout);
+            auto native=usage.Read();auto fix=tracker->Follow(host,hostPid,dpi,native.value_or(dock.NativeRing),active,&layout,&side);
             if(fix){
                 if(fix!=lastAuto||!aligned){dock.CopyGeometry(*fix);lastAuto=fix;aligned=true;filter.Clear();}
                 hadSelector=true;nextAlign=tickMs()+120;
                 placement=layout.Place(dock,dpi);
                 if(placement)remember();
-            }else if(!hadSelector&&layout.CanProbe(dpi)){
+            }else if(!hadSelector&&IsRectEmpty(&side.body)&&layout.CanProbe(dpi)){
                 if(active&&!menuUp&&!mouseDown()&&tickMs()>=nextAlign){
                     probe.ShowUsage=native;
                     bool found=probe.Locate(r.left,r.top,width(r),height(r),dpi,aligned?&dock:nullptr);
@@ -160,15 +181,16 @@ void App::position(){
             }
         }
         presentInline(placement);
+        presentSide(side);
     }else{
-        bar->Clear();pitch=28;
+        bar->Clear();presentSide({});pitch=28;
         if(anchored&&!settings)tracker->Follow(host,hostPid,dpi,false,active);
     }
     if(open||!state.follow)placePanel(r,area,anchored);
 }
 void App::presentInline(const std::optional<InlineSlot>& placement){
     if(!placement){
-        if(shown||inspectTimer)resetHover();
+        if(shown&&shown!=SideChip)resetHover();
         bar->Clear();
         return;
     }
@@ -180,6 +202,49 @@ void App::presentInline(const std::optional<InlineSlot>& placement){
         render(icons,sw,sh,dpi,c);iconStamp=generation;iconPitch=pitch;iconScale=dpi;iconChip=shown;iconEmbedded=true;
     }
     bar->Present(host,hostPid,target,pitch*dpi,dpi,icons.pixels.data(),icons.pixels.size()*4);
+}
+void App::presentSide(SideSlot placement){
+    if(!IsRectEmpty(&placement.bounds)){
+        const RECT viewport=sideViewport(placement,lastFrame,dpi);
+        if(IsRectEmpty(&viewport))placement={};
+    }
+    if(IsRectEmpty(&placement.bounds)){
+        if(shown==SideChip)resetHover();
+        if(sideBar)sideBar->Clear();
+        if(!IsRectEmpty(&sideSlot.bounds))++sideEpoch;
+        sideSlot={};sideData.reset();sideDismissed=false;sideDirty=true;
+        return;
+    }
+    if(IsRectEmpty(&sideSlot.bounds))nextPoll=0;
+    if(shown==SideChip&&(!EqualRect(&sideSlot.body,&placement.body)||
+                         !EqualRect(&sideSlot.bounds,&placement.bounds)))cardStamp=-1;
+    sideSlot=placement;
+    if(!sideBar)sideBar=std::make_unique<InlineControl>([this](HWND h,UINT m,POINT pt,int id){
+        handoff({h,m,pt,id?SideChip:0});
+    },test,true);
+    const int size=width(placement.bounds);
+    if(sideDirty||sideHighlighted!=(shown==SideChip)||ring.w!=size||ringScale!=dpi){
+        Canvas c;sideHighlighted=shown==SideChip;
+        sideRing(c,sideData?&*sideData:nullptr,size/dpi,sideHighlighted);
+        render(ring,size,size,dpi,c);ringScale=dpi;sideDirty=false;
+    }
+    sideBar->Present(host,hostPid,placement.bounds,size,dpi,ring.pixels.data(),ring.pixels.size()*4);
+}
+void App::setSideData(std::optional<SideUsage> data){
+    if(!data&&!sideData)return;
+    if(data&&sideData&&data->Id==sideData->Id&&data->Requests==sideData->Requests&&
+       data->Sum.Input==sideData->Sum.Input&&data->Sum.Output==sideData->Sum.Output&&
+       data->Sum.Cached==sideData->Sum.Cached&&data->Last.Total()==sideData->Last.Total()&&
+       data->Context==sideData->Context&&data->Window==sideData->Window)return;
+    if(shown==SideChip){
+        // Drop the old surface and its pending click synchronously. The
+        // next pointer tick may otherwise expand a different conversation,
+        // or remain suspended while the old button is held down.
+        if(sideData&&(!data||sideData->Id!=data->Id))resetHover();
+        cardStamp=-1;
+    }
+    sideData=std::move(data);sideDirty=true;
+    if(!test)PostMessageW(panel.hwnd,geometry,0,0);
 }
 void App::placePanel(RECT r,RECT area,bool anchored){
     const int gap=px(10*dpi);
@@ -258,7 +323,7 @@ void App::tick(){
             if(!standalone){
                 resetHover();tip.hide();panel.hide();mini.hide();
                 if(!open&&state.follow&&visibleHost(host))position();
-                else{bar->Clear();tracker->Follow(nullptr,0,1,false,false);}
+                else{bar->Clear();presentSide({});tracker->Follow(nullptr,0,1,false,false);}
                 return;
             }
         }
@@ -267,8 +332,10 @@ void App::tick(){
     }
     position();
     if(!open&&!inspectTimer&&!menuUp&&!mouseDown()){
-        auto h=stripWindow();auto r=windowRect(h);
-        if(h&&IsWindowVisible(h)&&PtInRect(&r,cursor())){startInspect();inspect();}
+        for(HWND h:{stripWindow(),sideBar?sideBar->Handle():nullptr}){
+            auto r=windowRect(h);
+            if(h&&IsWindowVisible(h)&&PtInRect(&r,cursor())){startInspect();inspect();break;}
+        }
     }
     if(now>=nextPoll)request();
 }
@@ -293,7 +360,8 @@ void App::request(){
     ModelChoice picker=readPicker();
     bool force=dirty||(!view->Manual&&!view->Picker.Same(picker))||
         view->ManualEffort!=manual.applies(picker,guard.Choice);
-    if(feed->request({host,hostPid,revision,force,reload,draft,route,view,picker})){
+    const auto side=IsRectEmpty(&sideSlot.bounds)?0:sideEpoch;
+    if(feed->request({host,hostPid,revision,force,reload,draft,route,view,picker,side})){
         dirty=reload=false;nextPoll=tickMs()+250;
     }
 }
@@ -301,6 +369,7 @@ void App::accept(){
     if(!feed)return;
     auto u=feed->take();if(!u||shutdown)return;
     if(u->failed||u->revision!=revision||u->host!=host||u->pid!=hostPid){
+        if(u->failed&&u->sideEpoch==sideEpoch)setSideData({});
         dirty=true;if(!u->failed)nextPoll=0;return;
     }
     if(settings!=u->settings){
@@ -308,9 +377,11 @@ void App::accept(){
         manual.clear(nowMs());view->ManualEffort=false;
         if(state.follow){
             resetHover();filter.Clear();lastAuto.reset();nextAlign=0;
-            if(settings){bar->Clear();tracker->Follow(nullptr,0,1,false,false);toast.hide();}
+            if(settings){bar->Clear();presentSide({});tracker->Follow(nullptr,0,1,false,false);toast.hide();}
         }
     }
+    if(u->sideEpoch==sideEpoch)setSideData(std::move(u->side));
+    else if(u->route!=route)setSideData({});
     if(!u->view)return;
     bool nav=u->route!=route||u->pool!=pool||draft!=u->draft;
     if(!nav&&mouseDown()){dirty=true;return;}
@@ -386,12 +457,13 @@ void App::mouse(){
     {std::lock_guard hold(mouseLock);work.swap(events);}
     for(auto e:work){
         if(e.kind==WM_MOUSEMOVE)movePending=false;
-        if(shutdown||menuUp||!state.follow||settings||stripWindow()!=e.from||!IsWindowVisible(e.from))continue;
+        const bool side=sideBar&&sideBar->Handle()==e.from;
+        if(shutdown||menuUp||!state.follow||settings||(!side&&stripWindow()!=e.from)||!IsWindowVisible(e.from))continue;
         if(e.kind==WM_LBUTTONUP){
             if(!visibleHost(host)||GetAncestor(e.from,GA_ROOT)!=host)continue;
             if(open&&!state.pinned)collapse();
             startInspect();inspect(e.id,e.pt);
-        }else if(e.kind==WM_RBUTTONUP)menu();
+        }else if(e.kind==WM_RBUTTONUP){if(side)resetHover();else menu();}
         else if(!open&&!inspectTimer){startInspect();inspect();}
     }
 }
@@ -402,7 +474,7 @@ void App::hideCard(){
     if(!shown)return;
     if(tipOwner==&card)cancelTip();
     if(GetCapture()==card.hwnd)ReleaseCapture();
-    card.hide();shown=0;cardStamp=-1;flashing=false;slot={};fadeStart=0;
+    card.hide();shown=0;cardStamp=-1;flashing=false;slot={};fadeStart=0;sideClicked=false;
     if(!test&&!shutdown)PostMessageW(panel.hwnd,geometry,0,0);
 }
 void App::resetHover(){
@@ -411,17 +483,47 @@ void App::resetHover(){
 }
 void App::inspect(int clicked,POINT pt){
     HWND ctrl=stripWindow();
-    if((open&&!(state.follow&&state.pinned&&(shown||clicked)))||!ctrl||menuUp||dragging||shutdown||!IsWindowVisible(ctrl)){resetHover();return;}
+    HWND side=sideBar?sideBar->Handle():nullptr;
+    const bool mainVisible=ctrl&&IsWindowVisible(ctrl),sideVisible=side&&IsWindowVisible(side);
+    if((open&&!(state.follow&&state.pinned&&(shown||clicked)))||(!mainVisible&&!sideVisible)||
+       menuUp||dragging||shutdown){resetHover();return;}
     if(card.layout.pressed>=0)return;
     DWORD fg=windowPid(GetForegroundWindow());
     if(!clicked&&fg!=pid&&(fg!=hostPid||!hostPid)&&!standalone){resetHover();return;}
     if(!clicked)pt=cursor();
-    RECT r=windowRect(ctrl);
+    const RECT r=mainVisible?windowRect(ctrl):RECT{},single=sideVisible?windowRect(side):RECT{};
+    RECT area{};
+    if(sideVisible)area=lastFrame;
+    const bool downOutside=shown==SideChip&&!clicked&&!PtInRect(&single,pt)&&
+        !PtInRect(&card.region,pt)&&(GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON)?VK_RBUTTON:VK_LBUTTON)&0x8000);
+    inspectAt(clicked,pt,r,single,area,downOutside);
+}
+void App::inspectAt(int clicked,POINT pt,RECT r,RECT single,RECT area,bool downOutside){
+    const bool sideVisible=!IsRectEmpty(&single);
+    const bool onSide=PtInRect(&single,pt)!=FALSE;
+    if(!onSide||clicked)sideDismissed=false;
+    if((clicked==SideChip&&shown==SideChip&&sideClicked)||
+       (shown==SideChip&&(downOutside||(!test&&(GetAsyncKeyState(VK_ESCAPE)&0x8000))))){
+        sideDismissed=onSide;hover.Reset();hideCard();return;
+    }
+    if(sideDismissed)return;
     const double step=pitch*dpi;
-    int id=hover.Track(tickMs(),pt,r,step,slot,card.region,clicked);
+    const bool sideTarget=clicked==SideChip||(!clicked&&(onSide||(shown==SideChip&&!PtInRect(&r,pt))));
+    if(sideTarget&&!sideVisible){resetHover();return;}
+    const bool crossing=shown==SideChip&&HoverState::Within(pt,slot,card.region);
+    int id=sideTarget?hover.Update(tickMs(),onSide||clicked?SideChip:0,crossing,clicked!=0):
+                      hover.Track(tickMs(),pt,r,step,slot,card.region,clicked);
     if(!id){
         hideCard();
         if(!hover.Tracking()&&inspectTimer){KillTimer(panel.hwnd,Pointer);inspectTimer=false;}
+        return;
+    }
+    if(id==SideChip){
+        if(!sideVisible){resetHover();return;}
+        if(clicked==SideChip){sideClicked=true;cardStamp=-1;card.layout.scroll=0;}
+        if(shown!=id||cardStamp<0||card.scale!=dpi||!EqualRect(&slot,&single)){
+            showSideCard(single,area);
+        }
         return;
     }
     RECT icon=bounds(px((r.left+r.right)*.5+(id-3)*step),r.top,px(step),height(r));
@@ -439,7 +541,7 @@ void App::inspect(int clicked,POINT pt){
 void App::showCard(int id,RECT icon,bool clicked){
     auto& ui=card.layout;
     bool entering=!shown,changed=shown!=id;
-    if(changed){ui.reset();flashing=false;cancelTip();}
+    if(changed){ui.reset();flashing=false;sideClicked=false;cancelTip();}
     if(changed||cardStamp!=generation||dpi!=card.scale){
         ui.content={};ui.content.height=flyout(ui.content,*view,id,nowMs());cardStamp=generation;
     }else if(clicked&&anim){
@@ -451,6 +553,33 @@ void App::showCard(int id,RECT icon,bool clicked){
     ui.card(height(b)/dpi,flashing);
     if(entering&&anim)fadeStart=tickMs();
     card.show(b,dpi,true,fadeStart?26:255);
+    if(changed&&!test)PostMessageW(panel.hwnd,geometry,0,0);
+}
+
+void App::showSideCard(RECT icon,RECT area){
+    // Use the visible composer width in physical pixels, including while
+    // the splitter is moving. The input field stays outside the popup.
+    auto box=sideViewport(sideSlot,area,dpi,sideClicked);
+    if(IsRectEmpty(&box)){resetHover();return;}
+    const bool below=box.top>=sideSlot.body.bottom;
+    const int w=width(box);
+    const bool changed=shown!=SideChip;
+    auto& ui=card.layout;
+    if(changed){ui.reset();flashing=false;fadeStart=0;cancelTip();}
+    // Side data has its own invalidation path. Updates to the main chart
+    // alone must not rebuild the surface, lose focus or move the close hit.
+    if(changed||cardStamp<0||card.scale!=dpi||width(card.region)!=w||
+       below!=(card.region.top>=sideSlot.body.bottom)){
+        ui.content={};
+        sideCard(ui.content,sideData?&*sideData:nullptr,w/dpi,sideClicked,below);
+        cardStamp=generation;
+    }
+    const int h=std::min(height(box),int(std::ceil(ui.content.height*dpi)));
+    if(below)box.bottom=box.top+h;
+    else box.top=box.bottom-h;
+    slot=icon;shown=SideChip;
+    ui.card(h/dpi);
+    card.show(box,dpi);
     if(changed&&!test)PostMessageW(panel.hwnd,geometry,0,0);
 }
 
@@ -492,6 +621,13 @@ void App::execute(Hit hit){
     cancelTip();
     try{
         switch(hit.action){
+        case CloseSide:resetHover();return;
+        case ExpandSide:
+            if(shown==SideChip){
+                sideClicked=true;cardStamp=-1;card.layout.reset();
+                showSideCard(slot,lastFrame);
+            }
+            return;
         case Go: if(open&&!shown)changePage(hit.arg);else activate(hit.arg);return;
         case Collapse:collapse();return;
         case Pin:state.pinned=!state.pinned;if(!test)offset.save(dir,state);break;

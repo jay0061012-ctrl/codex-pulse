@@ -13,6 +13,7 @@ struct Request {
     std::optional<std::wstring> route;
     std::shared_ptr<const View> current;
     ModelChoice picker;
+    uint64_t sideEpoch=0;
 };
 struct Update {
     HWND host=nullptr;
@@ -22,6 +23,8 @@ struct Update {
     std::optional<std::wstring> route;
     std::shared_ptr<ConversationPool> pool;
     std::shared_ptr<View> view;
+    uint64_t sideEpoch=0;
+    std::optional<SideUsage> side;
 };
 // One serial owner of log offsets. An update is never queued behind another
 // update. UI and file reader share read-only snapshots until the next result.

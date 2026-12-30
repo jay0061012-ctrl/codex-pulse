@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [switch]$Preview,
+    [switch]$Stress,
     [switch]$Test,
     [switch]$TestWindows,
     [switch]$TestDock,
@@ -12,7 +13,9 @@ if (-not (Test-Path -LiteralPath $OutDir -PathType Container)) {
 }
 $OutDir = (Resolve-Path -LiteralPath $OutDir).ProviderPath
 $build = Join-Path $PSScriptRoot 'build.cmd'
-if ($Test -or $TestWindows -or $TestDock -or $Preview) {
+if ($Stress) {
+    & $build $OutDir test stress
+} elseif ($Test -or $TestWindows -or $TestDock -or $Preview) {
     & $build $OutDir test
 } else {
     & $build $OutDir

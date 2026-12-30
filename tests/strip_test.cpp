@@ -1,6 +1,7 @@
 #include "../strip.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <iostream>
 #include <mutex>
@@ -96,14 +97,51 @@ struct Recorder {
     }
 };
 
+// Keep the input queue nonempty while a layout update is pending. A child
+// that drains all input before checking its wake event cannot move in time.
+void testPendingMove(HWND host) {
+    constexpr int count = 2048;
+    const RECT start{90, 100, 186, 132}, target{140, 120, 236, 152};
+    const std::vector<BYTE> pixels(96 * 32 * 4, 0);
+    std::atomic<int> received{0}, movedAt{0};
+    InlineControl* owner = nullptr;
+    auto present = [&](RECT r) {
+        owner->Present(host, GetCurrentProcessId(), r, 24, 1, pixels.data(), pixels.size());
+    };
+    InlineControl control([&](HWND h, UINT msg, POINT, int) {
+        if (msg != WM_MOUSEMOVE) return;
+        const int n = received + 1;
+        if (n == 1) present(target);
+        RECT actual{};
+        if (!movedAt && GetWindowRect(h, &actual) && EqualRect(&actual, &target)) movedAt = n;
+        if (n < count && !PostMessageW(h, WM_MOUSEMOVE, 0, MAKELPARAM(12, 16))) {
+            received = -1;
+            return;
+        }
+        received = n;
+    }, true);
+    owner = &control;
+    present(start);
+    waitFor([&] { return control.Handle() != nullptr; }, "backlog child creation");
+    HWND child = control.Handle();
+    verifyChild(host, child);
+    check(PostMessageW(child, WM_MOUSEMOVE, 0, MAKELPARAM(12, 16)) != 0, "queue first event");
+    waitFor([&] { return received == count || received < 0; }, "input queue stalled");
+    check(received == count, "failed to queue input burst");
+    check(movedAt > 0 && movedAt < count, "continuous input starved a pending layout");
+    control.Clear();
+    waitFor([&] { return !IsWindow(child); }, "orphan backlog child");
+}
+
 } // namespace
 
 void testStrip() {
     TestHost host;
     Recorder recorder;
-    InlineControl strip([&](HWND h, UINT msg, POINT pt, int chip) {
+    auto record = [&](HWND h, UINT msg, POINT pt, int chip) {
         recorder.add(h, msg, pt, chip);
-    }, true);
+    };
+    InlineControl strip(record, true);
     const auto pid = GetCurrentProcessId();
     RECT rect{};
     double stride{};
@@ -124,13 +162,16 @@ void testStrip() {
     };
     layout(26, 2.5);
     HWND child = strip.Handle();
-    auto send = [&](UINT message, POINT screen, WPARAM keys = 0) {
-        check(owned(child) && GetParent(child) == host.h, "never send events to other windows");
-        check(ScreenToClient(child, &screen) != 0, "screen coordinates");
+    auto sendTo = [&](HWND target, UINT message, POINT screen, WPARAM keys = 0) {
+        check(owned(target) && GetParent(target) == host.h, "never send events to other windows");
+        check(ScreenToClient(target, &screen) != 0, "screen coordinates");
         DWORD_PTR result{};
-        check(SendMessageTimeoutW(child, message, keys, MAKELPARAM(screen.x, screen.y),
+        check(SendMessageTimeoutW(target, message, keys, MAKELPARAM(screen.x, screen.y),
                   SMTO_ABORTIFHUNG, 2000, &result) != 0, "test message timeout");
         if (message == WM_MOUSEACTIVATE) check(result == MA_NOACTIVATE, "strip stole activation");
+    };
+    auto send = [&](UINT message, POINT screen, WPARAM keys = 0) {
+        sendTo(child, message, screen, keys);
     };
     auto centre = [&](int id) {
         return POINT{LONG(std::lround((rect.left + rect.right) * .5 + (id - 2.5) * stride)),
@@ -215,10 +256,68 @@ void testStrip() {
     waitFor([&] { return !strip.Handle() && !IsWindow(child); }, "malformed image retained test child");
     layout(26, 2.5);
     child = strip.Handle();
+    InlineControl ring(record, true, true);
+    const std::vector<BYTE> circle(60 * 80 * 4, 0xff);
+    auto placeRing = [&](int dx) {
+        RECT target{680 + dx, 200, 740 + dx, 280};
+        ring.Present(host.h, pid, target, 60, 2.5, circle.data(), circle.size());
+        waitFor([&] {
+            RECT actual{};
+            return ring.Handle() && GetWindowRect(ring.Handle(), &actual) && EqualRect(&actual, &target);
+        }, "ring did not reach requested bounds");
+        verifyChild(host.h, ring.Handle());
+    };
+    placeRing(0);
+    HWND side = ring.Handle(), top = GetTopWindow(host.h);
+    check(side != child && (top == side || top == child), "separate controls on one host");
+    for (int n = 1; n <= 8; ++n) {
+        layout(26, 2.5, n);
+        check(GetTopWindow(host.h) == top, "main strip reordered its sibling");
+        placeRing(n);
+        check(GetTopWindow(host.h) == top, "ring reordered its sibling");
+    }
+    check(strip.Handle() == child && ring.Handle() == side, "dual movement recreated children");
+    for (int chip = 1; chip <= 4; ++chip) {
+        POINT pt = centre(chip);
+        send(WM_LBUTTONDOWN, pt, MK_LBUTTON);
+        send(WM_LBUTTONUP, pt);
+        recorder.expect(child, WM_LBUTTONUP, pt, chip);
+    }
+    for (POINT pt : {POINT{688,200}, POINT{717,239}, POINT{718,240}, POINT{747,279}}) {
+        sendTo(side, WM_LBUTTONDOWN, pt, MK_LBUTTON);
+        sendTo(side, WM_LBUTTONUP, pt);
+        recorder.expect(side, WM_LBUTTONUP, pt, 1);
+    }
+    sendTo(side, WM_LBUTTONDOWN, {688,240}, MK_LBUTTON);
+    placeRing(24);
+    sendTo(side, WM_LBUTTONUP, {688,240});
+    recorder.expect(side, WM_LBUTTONUP, {688,240}, 1);
+    for (POINT dest : {POINT{703,240}, POINT{714,240}}) {
+        sendTo(side, WM_LBUTTONDOWN, {704,240}, MK_LBUTTON);
+        sendTo(side, WM_LBUTTONUP, dest);
+    }
+    sendTo(side, WM_LBUTTONDOWN, {734,240}, MK_LBUTTON);
+    sendTo(side, WM_CANCELMODE, {734,240});
+    sendTo(side, WM_LBUTTONUP, {734,240});
+    recorder.noClicks();
+    ring.Clear();
+    waitFor([&] { return !ring.Handle() && !IsWindow(side); }, "orphan ring");
+    verifyChild(host.h, child);
+    placeRing(0);
+    side = ring.Handle();
     strip.Clear();
     waitFor([&] { return !IsWindow(child); }, "orphan test child");
+    verifyChild(host.h, side);
+    sendTo(side, WM_LBUTTONDOWN, {710,240}, MK_LBUTTON);
+    sendTo(side, WM_LBUTTONUP, {710,240});
+    recorder.expect(side, WM_LBUTTONUP, {710,240}, 1);
+    ring.Clear();
+    waitFor([&] { return !IsWindow(side); }, "orphan second ring");
+    testPendingMove(host.h);
     std::cout << "PASS | isolated transparent DirectComposition child, 6 scales, 120 clicks, "
-                 "8 resize/jitter clicks, 40 rapid clicks, 128 moves, cancellation, right click, no focus or capture\n";
+                 "8 resize/jitter clicks, 40 rapid clicks, 128 moves, cancellation, right click, "
+                 "dual strips, single ring, stable stacking, independent cleanup, no focus or capture, "
+                 "layout during 2048 queued moves\n";
 }
 
 } // namespace pulse

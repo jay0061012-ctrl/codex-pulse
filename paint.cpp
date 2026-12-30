@@ -356,6 +356,13 @@ double measure(const S& s,double size,bool bold) {
     return context.text.width(s,size,bold);
 }
 
+struct TextMetrics::Impl : Measure {};
+TextMetrics::TextMetrics() : impl(std::make_unique<Impl>()) {}
+TextMetrics::~TextMetrics() = default;
+double TextMetrics::width(const S& s,double size,bool bold) const {
+    return impl->text.width(s,size,bold);
+}
+
 double Canvas::note(double x,double y,double w,const S& label,double size,Color color) {
     if (label.empty() || w <= 0) return 0;
     const double row = size + 7;
@@ -454,8 +461,10 @@ void render(Image& image,int w,int h,double scale,const Canvas& canvas,int hover
         }
         case Op::Arc: {
             gp::Pen pen(rgba(op.fg),F(op.pen));
-            pen.SetStartCap(gp::LineCapRound);
-            pen.SetEndCap(gp::LineCapRound);
+            if (!op.flatEnds) {
+                pen.SetStartCap(gp::LineCapRound);
+                pen.SetEndCap(gp::LineCapRound);
+            }
             g.DrawArc(&pen,bounds(b),F(op.start),F(op.sweep));
             break;
         }

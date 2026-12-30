@@ -52,6 +52,13 @@ private:
     std::unique_ptr<ModelTracker> tracker;
     std::unique_ptr<InlineControl> bar;
     ui::Image icons;
+    static constexpr int SideChip=5;
+    std::unique_ptr<InlineControl> sideBar;
+    SideSlot sideSlot;
+    std::optional<SideUsage> sideData;
+    ui::Image ring;
+    uint64_t sideEpoch=1;
+    bool sideHighlighted=false,sideDismissed=false,sideClicked=false,sideDirty=true;
     int pitch=26,shown=0;
     int64_t fadeStart=0,flashUntil=0;
     bool inspectTimer=false,flashing=false;
@@ -69,7 +76,7 @@ private:
     int wheel=0;
     int64_t generation=1,iconStamp=-1,cardStamp=-1,panelStamp=-1;
     int iconPitch=0,iconChip=-1;
-    double iconScale=0;
+    double iconScale=0,ringScale=0;
     bool iconEmbedded=false;
     void createWindows();
     void locate(HWND fg);
@@ -78,6 +85,9 @@ private:
     void remember();
     void position();
     void presentInline(const std::optional<InlineSlot>& placement);
+    void presentSide(SideSlot placement);
+    void setSideData(std::optional<SideUsage> data);
+    void showSideCard(RECT icon,RECT area);
     void placePanel(RECT frame,RECT area,bool anchored);
     void tick();
     void recoverPress(bool released);
@@ -97,6 +107,7 @@ private:
     void resetHover();
     void hideCard();
     void inspect(int clicked=0,POINT pt={});
+    void inspectAt(int clicked,POINT pt,RECT main,RECT single,RECT area,bool downOutside=false);
     void showCard(int id,RECT icon,bool clicked);
     void refreshPane(Pane& p);
     void layoutPane(Pane& p);

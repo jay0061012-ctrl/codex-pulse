@@ -128,6 +128,110 @@ void InlineLayoutTests() {
     std::cout<<"PASS | compact editor, cached anchor, missing picker, minimum gap and 1440 layout switches\n";
 }
 
+void SplitComposerTests() {
+    ComposerRefresh refresh;
+    Check(refresh.Delay(true,true)==250 && refresh.Delay(true,true)==500 &&
+          refresh.Delay(true,true)==1000 && refresh.Delay(true,true)==2500 &&
+          refresh.Delay(false,true)==6500 && refresh.Delay(true,false)==2500 &&
+          refresh.Delay(true,true)==250,"failed to retry or back off incomplete split discovery");
+    // Measured at 250%. Both composers end on the same scanline. The
+    // provider can return the narrow tab first, regardless of focus.
+    const ComposerLayout main{{871,1755,2712,2000},{901,1790,2682,1890},{2150,1910,2500,1980}};
+    const ComposerLayout side{{2974,1755,3800,2000},{3004,1790,3770,1890},{3246,1910,3600,1980}};
+    const RECT permission{3064,1910,3134,1980};
+    const auto empty=[](const RECT& r){return IsRectEmpty(&r)!=FALSE;};
+    for (int offset : {-9,0,12}) {
+        RECT tab=side.body;
+        OffsetRect(&tab,0,offset);
+        Check(ComposerColumns({main.body,tab})==std::pair{0,1} &&
+              ComposerColumns({tab,main.body})==std::pair{1,0},"provider order or lower edge swapped columns");
+    }
+    Check(ComposerColumns({{},main.body})==std::pair{1,-1} &&
+          ComposerColumns({{}})==std::pair{-1,-1},"empty row produced a second column");
+    const RECT above{2974,1290,3800,1755};
+    Check(ComposerColumns({above,main.body,main.body})==std::pair{1,-1},
+          "stacked or duplicate editor mistaken for side tab");
+    for(int y:{-500,-246,-245,-244,0,244,245,246,500}){
+        auto shifted=side.body;
+        OffsetRect(&shifted,0,y);
+        Check(ComposerColumns({main.body,shifted},{false,true})==std::pair{0,1}&&
+              ComposerColumns({shifted,main.body},{true,false})==std::pair{1,0},
+              "identified side chat must not depend on vertical overlap");
+    }
+    Check(ComposerColumns({side.body},{true})==std::pair{-1,-1}&&
+          ComposerColumns({main.body,side.body},{true,true})==std::pair{-1,-1}&&
+          ComposerColumns({side.body,main.body,above},{true,false,true})==std::pair{1,-1},
+          "transient tab tree promoted a side to main or guessed between two tabs");
+
+    auto left=ModelTracker::Measure(main.picker,main.body,nullptr,2.5,false);
+    auto right=ModelTracker::Measure(side.picker,side.body,&permission,2.5,false);
+    Check(left && right && right->Left==3134,"split toolbar anchors");
+    const auto strip=main.Place(*left,2.5);
+    const RECT ring=side.PlaceRing(*right,2.5);
+    const RECT expected{3156,1905,3236,1985};
+    Check(EqualRect(&ring,&expected) && strip && strip->pitch==26,
+          "measured split did not keep full toolbar and one side target");
+    auto compact=[](ComposerLayout row){
+        row.body.top=1888;
+        row.editor={row.body.left+105,row.picker.top,row.picker.left-10,row.picker.bottom};
+        return row;
+    };
+    const auto shortMain=compact(main),shortSide=compact(side);
+    // Left model control disappears while a question is open. The remaining
+    // right picker is returned first, and survives the main control's return.
+    for (const auto& frame : {main,shortMain,main}) {
+        const std::vector<RECT> bodies{side.body,frame.body};
+        const auto columns=ComposerColumns(bodies);
+        const auto full=frame.Place(*left,2.5);
+        const auto single=side.PlaceRing(*right,2.5);
+        Check(columns==std::pair{1,0} && bool(full)==(frame.body.top==main.body.top) &&
+              (!full || full->bounds.right<=frame.body.right) && EqualRect(&single,&expected),
+              "compact-to-full recovery redirected the primary toolbar to the side");
+    }
+    Check(ComposerColumns({side.body,shortMain.body})==std::pair{1,0} &&
+          !shortMain.Place(*left,2.5) && !empty(side.PlaceRing(*right,2.5)),
+          "compact main hid or replaced the side toolbar");
+    Check(ComposerColumns({shortSide.body,main.body})==std::pair{1,0} &&
+          empty(shortSide.PlaceRing(*right,2.5)) && main.Place(*left,2.5),
+          "compact side intercepted typing or hid the main toolbar");
+    auto missing=side;
+    missing.editor={};
+    Check(empty(missing.PlaceRing(*right,2.5)),"missing editor retained side target");
+    missing=side; missing.picker={};
+    Check(empty(missing.PlaceRing(*right,2.5)) && empty(side.PlaceRing(*left,2.5)),
+          "missing side selector or stale main dock exposed a ring");
+
+    for (double dpi : {1.,1.25,1.5,2.,2.5,3.}) {
+        auto px=[=](double x){return LONG(std::nearbyint(x*dpi));};
+        for(int x : {-1600,0,1920}) for(bool native : {false,true}){
+            const ComposerLayout tab{{px(x),px(300),px(x+334),px(398)},
+                {px(x+12),px(314),px(x+322),px(354)},
+                {px(x+124),px(362),px(x+264),px(390)}};
+            RECT access{px(x+40),px(362),px(x+72),px(390)};
+            auto d=ModelTracker::Measure(tab.picker,tab.body,&access,dpi,native);
+            Check(d && d->Left==access.right,"narrow permission anchor");
+            const LONG edge=tab.picker.left-(native?LONG(std::ceil(26*dpi)):0);
+            const auto target=tab.PlaceRing(*d,dpi);
+            Check(!empty(target) && target.left>=access.right && target.right<=edge &&
+                  target.top>=tab.editor.bottom && target.bottom<=tab.body.bottom &&
+                  target.right-target.left==target.bottom-target.top,
+                  "side hit window overlapped editor, permission, native ring or model");
+            auto overlap=tab;
+            overlap.editor.bottom=target.top+1;
+            Check(empty(overlap.PlaceRing(*d,dpi)),"one editable pixel covered by side ring");
+            // A single ring fits a smaller gap than the four-chip strip.
+            access.right=edge-px(16)-px(2);
+            d=ModelTracker::Measure(tab.picker,tab.body,&access,dpi,native);
+            Check(d && !tab.Place(*d,dpi) && !empty(tab.PlaceRing(*d,dpi)),
+                  "last fitting ring incorrectly required a full toolbar");
+            ++access.right;
+            d=ModelTracker::Measure(tab.picker,tab.body,&access,dpi,native);
+            Check(d && empty(tab.PlaceRing(*d,dpi)),"one pixel too narrow left a side hit window");
+        }
+    }
+    std::cout<<"PASS | split composer order, 250% layout, independent compact prompts and side ring clearance\n";
+}
+
 void WorkerTests() {
     Check(ModelTracker::PollDelay(true, true) == 4 && ModelTracker::PollDelay(true, false) == 40 &&
           ModelTracker::PollDelay(false, true) == 200 && ModelTracker::PollDelay(false, false) == 200,
@@ -154,6 +258,7 @@ int main() {
         ComposerTests();
         GeometryTests();
         InlineLayoutTests();
+        SplitComposerTests();
         WorkerTests();
         std::cout << "PASS | UIA presence, selector geometry, zoom, six scales, polling and shutdown\n";
     } catch (const std::exception& e) {

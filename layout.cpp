@@ -163,9 +163,13 @@ void Layout::add(double x,double y,double w,double h,bool showBar){
     if(focus>=int(frame.hits.size()))focus=-1;
 }
 void Layout::card(double h,bool highlight){
-    frame={};frame.height=h;
-    add(0,0,328,h,false);
-    if(highlight)frame.rect(1,1,326,h-2,None,15,Blue,1);
+    frame={};frame.height=h;frame.width=content.width;
+    add(0,0,frame.width,h,false);
+    if(limit>0&&h>22&&!content.hits.empty()&&content.hits.front().action==CloseSide){
+        const double length=std::max(14.,(h-16)*h/content.height);
+        frame.rect(frame.width-6,8+(h-16-length)*scroll/limit,3,length,0x62636A,1.5);
+    }
+    if(highlight)frame.rect(1,1,frame.width-2,h-2,None,15,Blue,1);
 }
 bool Layout::scrollTo(double y){
     double old=scroll;

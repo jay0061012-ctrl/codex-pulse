@@ -45,15 +45,15 @@ class Node {
     }
     static bool quoted(Bytes& b, Bytes& text) {
         if (!take(b, '"')) return false;
-        size_t i = 0;
-        while (i < b.size()) {
-            if (b[i] == '"') {
-                text = b.substr(0, i);
-                b.remove_prefix(i + 1);
-                return true;
-            }
-            if (b[i] == '\\') ++i;
-            ++i;
+        // Skip long tool schemas with a bounded character search. A quote
+        // closes a string only after an even number of backslashes.
+        for (size_t i = b.find('"'); i != Bytes::npos; i = b.find('"', i + 1)) {
+            auto start = i;
+            while (start && b[start - 1] == '\\') --start;
+            if ((i - start) & 1) continue;
+            text = b.substr(0, i);
+            b.remove_prefix(i + 1);
+            return true;
         }
         return false;
     }
@@ -94,6 +94,10 @@ public:
     Node() = default;
     explicit Node(Bytes bytes) : s(bytes) { trim(s); }
     bool object() const { return !s.empty() && s.front() == '{'; }
+    bool isFalse() const {
+        return s.substr(0,5) == "false" &&
+               (s.size() == 5 || Bytes(",}] \t\r\n").find(s[5]) != Bytes::npos);
+    }
     Node operator[](Bytes key) const {
         auto b = s;
         if (!take(b, '{')) return {};

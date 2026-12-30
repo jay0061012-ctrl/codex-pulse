@@ -226,8 +226,174 @@ struct AppTest {
         a.view=original;
         std::puts("PASS | workspace periods, ranking pagination, reset-day chart, bar, measured mean and missing dates");
     }
+    void sidebar(bool preview){
+        a.host=a.mini.hwnd;a.hostPid=GetCurrentProcessId();
+        a.bar=std::make_unique<InlineControl>([](HWND,UINT,POINT,int){},true);
+        const auto& log=*a.view->Current;
+        const SideUsage sample{L"side",{1781960,1386726,60800,23000},log.Last,36,log.Context,log.Window};
+        const auto total=num(sample.Sum.Total());
+        check(total!=num(log.Sum.Total()),"side fixture must differ from primary");
+        const InlineSlot main{{1900,1907,2145,1987},26};
+        const SideSlot side{{2974,1755,3800,2000},{3156,1905,3236,1985}};
+        const RECT screen{0,0,3840,2040};
+        const POINT at{3196,1945};
+        a.dpi=2.5;
+        a.lastFrame=screen;
+        a.presentInline(main);a.presentSide(side);
+        a.setSideData(sample);a.presentSide(side);
+        for(int i=0;i<160&&(!a.bar->Handle()||!a.sideBar->Handle());++i)pump(10);
+        const auto left=a.bar->Handle(),right=a.sideBar->Handle();
+        check(left&&right&&left!=right&&!IsWindowVisible(left)&&!IsWindowVisible(right),"paired isolated strips");
+        check(!a.shown&&a.ring.w==80&&a.ring.h==80,"collapsed side ring");
+        if(preview)check(savePng(a.ring,L"side-ring.png"),"side ring PNG");
+        // A narrower gap on a higher-DPI monitor can preserve the exact
+        // same physical hit box. The 13 DIP glyph must still be rescaled.
+        const auto originalPixels=a.ring.pixels;
+        a.dpi=3.;a.presentSide(side);
+        check(a.ring.pixels!=originalPixels,"same physical bounds, new DPI must repaint ring");
+        a.dpi=2.5;a.presentSide(side);
+        check(a.ring.pixels==originalPixels,"restore ring after monitor round trip");
+        auto inspect=[&](int click,POINT pt){a.inspectAt(click,pt,main.bounds,side.bounds,screen);};
+        inspect(0,at);
+        check(!a.shown,"passing over ring should not expand");
+        pump(HoverState::OpenDelay+20);inspect(0,at);
+        auto& ui=a.card.layout;
+        check(a.shown==5&&!a.sideClicked&&labels(ui.content,total)&&!labels(ui.content,num(60800))&&
+              width(a.card.region)==450&&height(a.card.region)==90,"hover shows only exact total");
+        if(preview)save(a.card,L"side-peek.png");
+        click(a.card,ExpandSide);
+        check(a.shown==5&&!a.open&&labels(ui.content,total)&&!labels(ui.content,num(log.Sum.Total()))&&
+              labels(ui.content,num(395234))&&labels(ui.content,num(60800))&&ui.frame.hits.size()==1&&
+              !labels(ui.content,L"今日用量")&&!labels(ui.content,L"本月用量"),"exact side details only");
+        check(a.card.region.left>=side.body.left&&a.card.region.right<=side.body.right&&
+              width(a.card.region)==560&&height(a.card.region)<=430&&
+              a.card.region.bottom<side.body.top,"compact card inside composer column");
+        if(preview)save(a.card,L"side-card.png");
+        const POINT editor{3240,1840};
+        inspect(0,editor);check(a.shown==5,"crossing editor to side card");
+        a.inspectAt(0,editor,main.bounds,side.bounds,screen,true);
+        check(!a.shown,"clicking the editor dismisses the side card");
+        inspect(5,at);inspect(0,{3250,1700});
+        check(a.shown==5,"bridge to side card");
+        inspect(5,at);inspect(0,at);check(!a.shown,"repeated click stays collapsed under cursor");
+        inspect(0,{3500,1500});inspect(0,at);pump(HoverState::OpenDelay+20);inspect(0,at);
+        check(a.shown==5&&!a.sideClicked&&!labels(ui.content,num(60800)),"peek restored after dismissal");
+        inspect(5,at);check(a.shown==5&&labels(ui.content,num(60800)),"expand hovered ring");
+        a.presentInline({});check(a.shown==5&&a.sideBar->Handle()==right,"main compact hides only main");
+        click(a.card,CloseSide);
+        check(!a.shown&&!a.open,"side close stays out of dashboard");
+        a.presentInline(main);
+        inspect(2,{2000,1945});check(a.shown==2,"back to main");
+        auto epoch=a.sideEpoch;
+        a.presentSide({});
+        check(!a.sideBar->Handle()&&a.shown==2&&!a.sideData&&epoch!=a.sideEpoch,"release right only");
+        a.presentSide(side);inspect(5,at);
+        check(!labels(ui.content,total)&&a.shown==5,"reopened side cannot reuse last thread");
+        a.setSideData(sample);inspect(0,at);check(labels(ui.content,total),"live update");
+        a.lastFrame.top=side.body.top-118;
+        a.lastFrame.bottom=side.body.bottom+700;
+        a.presentSide(side);
+        a.showSideCard(side.bounds,a.lastFrame);
+        check(a.shown==5&&a.card.region.top>side.body.bottom,"raised side expands below the editor");
+        // The child thread recreates its HWND asynchronously after Clear.
+        // Dispatch pending creation messages before checking that handle.
+        for(int i=0;i<160&&!a.sideBar->Handle();++i)pump(10);
+        check(a.sideBar->Handle()&&!IsWindowVisible(a.sideBar->Handle()),"raised side keeps the actual inline control");
+        a.lastFrame.bottom=side.body.bottom+40;
+        a.presentSide(side);
+        check(!a.sideBar->Handle()&&!a.shown&&!a.sideData,"no room releases ring, card and input");
+        a.lastFrame=screen;
+        a.presentSide(side);a.setSideData(sample);inspect(5,at);
+        check(a.shown==5&&a.card.region.bottom<side.body.top,"ring and popup return with space");
+        a.presentSide({});check(!a.shown&&!a.card.buffer.image.external,"no orphaned side card");
+        a.presentInline({});a.bar.reset();a.sideBar.reset();
+        a.host=nullptr;a.hostPid=0;
+        for(double scale:{1.,1.25,1.5,2.,2.5,3.}){
+            a.dpi=scale;
+            const auto px=[=](int v){return int(std::round(v*scale));};
+            for(int w:{150,170,179,180,181,200,219,220,221,223,224,225,330,480}){
+                a.sideSlot={bounds(-px(w+30),px(510),px(w),px(98)),bounds(-px(95),px(568),px(32),px(32))};
+                const auto body=a.sideSlot.body;
+                const auto slot=a.sideSlot.bounds;
+                const RECT area{-px(600),0,0,px(630)};
+                a.setSideData(sample);
+                a.sideClicked=true;
+                a.showSideCard(slot,area);
+                check(a.shown==5&&a.card.region.left>=body.left&&a.card.region.right<=body.right&&
+                      a.card.region.bottom<=body.top&&width(a.card.region)<=px(224),"responsive side geometry");
+                check(std::abs(ui.port.w-width(a.card.region)/scale)<.01&&labels(ui.content,total),"responsive viewport");
+                for(const auto& op:ui.content.ops){
+                    check(op.b.x>=0&&op.b.x+op.b.w<=ui.content.width+.01,"horizontal overflow");
+                    if(op.kind==Op::Label)
+                        check(measure(op.str,op.size,op.bold)<=op.b.w+.5,"side text would be truncated");
+                }
+                if(preview&&scale==2.&&w==180)save(a.card,L"side-narrow.png");
+                RECT shortArea=area;shortArea.top=body.top-px(160);
+                a.showSideCard(slot,shortArea);
+                check(ui.limit>0&&ui.scrollTo(24),"short window scroll");
+                a.refreshPane(a.card);a.setSideData(sample);a.showSideCard(slot,shortArea);
+                check(ui.scroll==24,"keep scroll during refresh");
+                auto other=sample;other.Id=L"other-side";
+                a.setSideData(other);
+                check(!ui.scroll&&!a.shown&&!a.sideClicked&&ui.content.ops.empty()&&!a.card.buffer.image.external,
+                      "release old surface and scroll on side tab change");
+                const auto arrow=[&](const wchar_t* name){
+                    return std::any_of(ui.content.ops.begin(),ui.content.ops.end(),[&](const Op& o){
+                        return o.kind==Op::Icon&&o.str==name;
+                    });
+                };
+                RECT raised=area;raised.top=body.top-px(47);raised.bottom=body.bottom+px(280);
+                a.showSideCard(slot,raised);
+                check(a.shown==5&&a.card.region.top>=body.bottom+px(8)&&arrow(L"down"),
+                      "raised editor keeps a usable peek below");
+                a.showSideCard(slot,area);
+                check(a.card.region.bottom<=body.top-px(8)&&arrow(L"up"),"return preview above editor");
+                a.sideClicked=true;a.cardStamp=-1;a.showSideCard(slot,raised);
+                check(a.card.region.top>=body.bottom+px(8)&&a.card.region.bottom<=raised.bottom&&
+                      labels(ui.content,num(other.Sum.Output)), "expanded card below editor");
+                raised.bottom=body.bottom+px(60);
+                a.showSideCard(slot,raised);
+                check(a.shown==5&&ui.limit>0,"exact minimum space below editor");
+                --raised.bottom;
+                a.showSideCard(slot,raised);
+                check(!a.shown&&!a.sideClicked&&!a.card.buffer.image.external,"insufficient space above and below");
+            }
+        }
+        a.resetHover();a.presentSide({});a.dpi=2.5;verifyInvisible();
+        Canvas summary;
+        for(bool hot:{false,true})for(int size:{16,22,32}){
+            summary={};sideRing(summary,&sample,size,hot);
+            check(summary.width==size&&summary.height==size,"ring should retain the entire click target");
+            double sweep=0;
+            for(const auto& op:summary.ops){
+                if(op.kind==Op::Arc)sweep+=op.sweep;
+                check((op.kind==Op::Arc||op.kind==Op::Ellipse)&&std::abs(op.b.w+op.pen-13.)<.01&&
+                      std::abs(op.b.x*2+op.b.w-size)<.01&&std::abs(op.b.y*2+op.b.h-size)<.01&&
+                      op.bg==None,"native-size ring must stay centered without backing or miniature text");
+            }
+            check(std::abs(sweep-360)<.001,"ring composition");
+        }
+        SideUsage large=sample;large.Sum={42000000,35000000,345678,5000};
+        SideUsage huge=large;huge.Sum={1234567890123LL,1123456789012LL,345678912,5000};
+        huge.Requests=1234567;huge.Last={720000,450000,10,0};
+        SideUsage waiting;
+        for(bool details:{false,true})for(int w:{150,160,179,180,181,200,219,220,221,223,224}){
+            for(const SideUsage* data:std::array<const SideUsage*,4>{&large,&huge,&waiting,nullptr}){
+                summary={};sideCard(summary,data,w,details);
+                if(data&&data->Requests)
+                    check(labels(summary,num(data->Sum.Total())),"large exact total readable");
+                for(const auto& op:summary.ops)if(op.kind==Op::Label){
+                    check(measure(op.str,op.size,op.bold)<=op.b.w+.5,"large text truncated");
+                    check(op.b.x>=0&&op.b.x+op.b.w<=w+.01&&op.b.y+op.b.h<=summary.height+.1,
+                          "long figure outside compact popup");
+                }
+            }
+        }
+        std::puts("PASS | two composers, ring toggle, side-only data, release, 84 scaled widths, above/below, scroll and tab switches");
+    }
     void interaction(bool preview){
         compactTransition();
+        sidebar(preview);
         const int pageFor[]={0,5,2,6,3};
         for(double scale:{1.,1.25,1.5,2.,2.5,3.}){
             a.dpi=scale;
@@ -285,19 +451,34 @@ struct AppTest {
         a.tracker=std::make_unique<ModelTracker>();
         a.feed=std::make_unique<Feed>(a.home,a.panel.hwnd,App::dataReady);
         a.bar=std::make_unique<InlineControl>([](HWND,UINT,POINT,int){},true);
+        SideSlot liveSide;
         auto poll=[&]{
-            a.tracker->Follow(a.host,a.hostPid,scaleOf(a.host),false,true);
-            a.feed->request({a.host,a.hostPid,a.revision,false,false,a.draft,a.route,a.view,{}});
+            a.tracker->Follow(a.host,a.hostPid,scaleOf(a.host),false,true,nullptr,&liveSide);
+            a.feed->request({a.host,a.hostPid,a.revision,false,false,a.draft,a.route,a.view,{},
+                IsRectEmpty(&liveSide.bounds)?0:a.sideEpoch});
         };
         poll();
         for(int i=0;i<100&&!a.view->Current;i++){pump(100);if(i%5==4)poll();}
         check(bool(a.view->Current),"no matched local conversation");
+        poll();
+        if(!IsRectEmpty(&liveSide.bounds)){
+            for(int i=0;i<32&&!a.sideData;++i){pump(100);if(i%4==3)poll();}
+            std::printf("Live split: paired=%d, distinct side usage=%d\n",!IsRectEmpty(&liveSide.bounds),
+                a.sideData&&a.sideData->Id!=a.view->Current->Id&&a.sideData->Requests>0);
+            if(a.sideData)check(a.sideData->Id!=a.view->Current->Id,"primary shown as side");
+        }
         auto latest=a.tracker->Selection(a.host);
         std::printf("Live model selector readable=%d; matched=%d; read errors=%d\n",latest.has_value(),!!a.view->Current,a.view->Errors);
         a.dpi=2.5;
         Canvas c;strip(c,*a.view,98,32,26,0,true,nowMs());render(a.icons,245,80,a.dpi,c);
         a.bar->Present(a.mini.hwnd,GetCurrentProcessId(),bounds(250,150,245,80),65,a.dpi,a.icons.pixels.data(),a.icons.pixels.size()*4);
+        if(a.sideData){
+            a.sideBar=std::make_unique<InlineControl>([](HWND,UINT,POINT,int){},true,true);
+            Canvas ring;sideRing(ring,&*a.sideData,32,false);render(a.ring,80,80,a.dpi,ring);
+            a.sideBar->Present(a.mini.hwnd,GetCurrentProcessId(),bounds(550,150,80,80),80,a.dpi,a.ring.pixels.data(),a.ring.pixels.size()*4);
+        }
         pump(600);check(a.bar->Handle()&&!IsWindowVisible(a.bar->Handle()),"isolated DComp strip");
+        if(a.sideBar)check(a.sideBar->Handle()&&!IsWindowVisible(a.sideBar->Handle()),"isolated ring");
         memory("inline");
         for(int i=1;i<=4;i++){poll();pump(130);a.showCard(i,bounds(500,1400,65,80),false);memory(i==1?"speed":i==2?"usage":i==3?"quota":"context",&a.card);}
         a.resetHover();dashboard(0);memory("dashboard",&a.panel);
