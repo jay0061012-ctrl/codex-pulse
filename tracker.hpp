@@ -55,6 +55,16 @@ struct ComposerLayout {
     RECT PlaceRing(const Dock& dock, double dpi) const;
 };
 
+// All rectangles in a sample use the same physical screen origin. A move
+// preserves client coordinates. A resize requires a new editor measurement.
+struct ComposerFrame {
+    Dock geometry;
+    ComposerLayout layout;
+    SideSlot side;
+    RECT client{};
+    bool At(RECT current);
+};
+
 class ModelTracker {
 public:
     // One MTA worker owns the entire UIA tree. The UI thread only consumes
@@ -66,8 +76,9 @@ public:
 
     void Wake();
     void Dispose();
-    std::shared_ptr<const Dock> Follow(HWND window, DWORD pid, double dpi, bool native, bool active,
-                                       ComposerLayout* layout = nullptr, SideSlot* side = nullptr);
+    std::optional<Dock> Follow(HWND window, DWORD pid, double dpi, bool native, bool active,
+                               ComposerLayout* layout = nullptr, SideSlot* side = nullptr,
+                               RECT* client = nullptr);
     bool HasComposer() const;
     // Complete button bounds in physical screen pixels, from the accepted UIA sample.
     std::optional<RECT> PickerBounds(HWND window) const;

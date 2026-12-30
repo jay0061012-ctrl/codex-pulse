@@ -41,7 +41,6 @@ private:
     ContextOption usage;
     Dock dock,probe;
     DockFilter filter;
-    std::shared_ptr<const Dock> lastAuto;
     RECT lastFrame{},slot{};
     int64_t birth=0;
     std::string cached,pending;
@@ -84,8 +83,8 @@ private:
     void restore();
     void remember();
     void position();
-    void presentInline(const std::optional<InlineSlot>& placement);
-    void presentSide(SideSlot placement);
+    void presentInline(const std::optional<InlineSlot>& placement,const RECT* client=nullptr);
+    void presentSide(SideSlot placement,const RECT* client=nullptr);
     void setSideData(std::optional<SideUsage> data);
     void showSideCard(RECT icon,RECT area);
     void placePanel(RECT frame,RECT area,bool anchored);

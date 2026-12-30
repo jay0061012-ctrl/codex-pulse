@@ -4,6 +4,8 @@ obj/
 *.log
 *.jsonl
 *.png
+!docs/dual-composer.png
+!docs/side-details.png
 *.zip
 *.pdb
 position.txt

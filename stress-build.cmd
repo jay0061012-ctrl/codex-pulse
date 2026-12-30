@@ -31,4 +31,5 @@ copy /y "%CD%\uia-stress\build\host.exe" "%surfaces%\host.exe" >nul || exit /b 1
 cl.exe /c /DPULSE_TEST_SURFACES /I"%~dp0." /Fosurface_probe.obj "%tests%\uia-stress\probe.cpp" || exit /b 1
 link.exe %options% /out:"%surfaces%\probe.exe" surface_probe.obj app.obj %base% %ui% pulse.res || exit /b 1
 "%surfaces%\host.exe" quick 1 || exit /b 1
+"%surfaces%\host.exe" motion 1 || exit /b 1
 exit /b 0

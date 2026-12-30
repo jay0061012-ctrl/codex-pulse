@@ -31,19 +31,36 @@ struct Frame {
     int x{}, y{}, width{}, height{}; // Parent client pixels
     double stride{}, dpi{};
     std::shared_ptr<const Pixels> pixels;
+    int parentWidth{}, parentHeight{};
 
     bool sameSize(const Frame& old) const {
         return width == old.width && height == old.height;
     }
     bool samePlace(const Frame& old) const {
-        return parent == old.parent && pid == old.pid && x == old.x && y == old.y && sameSize(old);
+        return parent == old.parent && pid == old.pid && x == old.x && y == old.y &&
+               parentWidth == old.parentWidth && parentHeight == old.parentHeight && sameSize(old);
     }
 };
 
 bool matchesHost(const Frame& frame, bool isolated) {
     DWORD pid{};
+    RECT client{};
     return frame.parent && GetWindowThreadProcessId(frame.parent, &pid) && pid == frame.pid &&
+           (!frame.parentWidth || (GetClientRect(frame.parent, &client) &&
+             client.right == frame.parentWidth && client.bottom == frame.parentHeight)) &&
            (!isolated || (pid == GetCurrentProcessId() && !IsWindowVisible(frame.parent)));
+}
+
+// USER can reposition or scale an existing child independently, for
+// example when a per-monitor DPI transition completes after our draw.
+bool atTarget(HWND child, const Frame& frame) {
+    RECT actual{};
+    if (!GetClientRect(child, &actual) || actual.right != frame.width || actual.bottom != frame.height)
+        return false;
+    SetLastError(ERROR_SUCCESS);
+    if (!MapWindowPoints(child, frame.parent, reinterpret_cast<POINT*>(&actual), 2) &&
+        GetLastError() != ERROR_SUCCESS) return false;
+    return actual.left == frame.x && actual.top == frame.y;
 }
 
 // The two strips share a parent. A sibling strip above this one is already
@@ -311,7 +328,7 @@ struct InlineControl::Impl {
             }
         }
         const bool raise = needsRaise(child);
-        if (!frame.samePlace(displayed) || raise || (!isolated && !IsWindowVisible(child))) {
+        if (!frame.samePlace(displayed) || raise || (!isolated && !IsWindowVisible(child)) || !atTarget(child,frame)) {
             UINT flags = SWP_NOACTIVATE | (isolated ? SWP_HIDEWINDOW : SWP_SHOWWINDOW);
             if (!raise) flags |= SWP_NOZORDER;
             if (!SetWindowPos(child, HWND_TOP, frame.x, frame.y, frame.width, frame.height, flags)) {
@@ -351,17 +368,24 @@ InlineControl::InlineControl(Mouse mouse, bool isolatedTest, bool single)
 InlineControl::~InlineControl() = default;
 
 void InlineControl::Present(HWND parent, DWORD pid, RECT bounds, double stridePx,
-                            double dpi, const void* bgra, std::size_t byteCount) {
+                            double dpi, const void* bgra, std::size_t byteCount, const RECT* client) {
     const auto width = int64_t(bounds.right) - bounds.left;
     const auto height = int64_t(bounds.bottom) - bounds.top;
     POINT origin{bounds.left, bounds.top};
     if (!bgra || width <= 0 || height <= 0 || width > 8192 || height > 8192 ||
         byteCount != std::size_t(width * height * 4) || !(stridePx > 0) || !(dpi > 0) ||
-        !std::isfinite(stridePx) || !std::isfinite(dpi) || !parent || !ScreenToClient(parent, &origin)) {
+        !std::isfinite(stridePx) || !std::isfinite(dpi) || !parent ||
+        (client ? IsRectEmpty(client) : !ScreenToClient(parent, &origin))) {
         Clear();
         return;
     }
     Frame next{parent, pid, origin.x, origin.y, int(width), int(height), stridePx, dpi, {}};
+    if (client) {
+        next.x -= client->left;
+        next.y -= client->top;
+        next.parentWidth = client->right - client->left;
+        next.parentHeight = client->bottom - client->top;
+    }
     auto& state = *impl_;
     std::lock_guard<std::mutex> lock(state.gate);
     const auto& old = state.pending;

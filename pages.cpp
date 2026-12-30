@@ -631,7 +631,7 @@ struct Pages {
         setting(ExitApp, L"退出 Codex Pulse", L"", L"关闭面板并退出后台进程");
         end();
         begin();
-        heading(L"info", L"本机统计", L"v3.0.5", Dim);
+        heading(L"info", L"本机统计", L"v3.0.6", Dim);
         div();
         note(L"根据本机 Codex 桌面日志中的窗口和对话编号匹配会话记录。不读取凭据，不向网络发送数据。", 12.5, Sub);
         y += 10;

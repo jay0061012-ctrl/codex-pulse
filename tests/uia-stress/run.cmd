@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-rem Usage: run.cmd [source root] [output dir] [all|quick|full|edges|latency|slow|build] [loops]
+rem Usage: run.cmd [source root] [output dir] [all|quick|full|edges|latency|slow|motion|loaded|build] [loops]
 set "src=%~f1"
 if not defined src for %%d in ("%~dp0..\..") do set "src=%%~fd"
 set "out=%~f2"
@@ -10,7 +10,7 @@ if not defined mode set "mode=all"
 set "loops=%~4"
 if not defined loops set "loops=4"
 set "selected="
-for %%g in (all quick full edges latency slow build) do if /i "%mode%"=="%%g" set "selected=%%g"
+for %%g in (all quick full edges latency slow motion loaded build) do if /i "%mode%"=="%%g" set "selected=%%g"
 if not defined selected goto usage
 set "mode=%selected%"
 if not exist "%src%\tracker.cpp" goto usage
@@ -43,7 +43,7 @@ set "status=0"
 if /i "%mode%"=="build" goto finish
 if /i "%mode%"=="all" (
     rem The first 14 full stages already include the quick suite.
-    for %%g in (full edges latency slow) do call :run %%g
+    for %%g in (full edges latency slow motion loaded) do call :run %%g
 ) else (
     call :run %mode%
 )

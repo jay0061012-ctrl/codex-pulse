@@ -49,6 +49,10 @@ void GeometryTests() {
                 adjacent.top -= px(4);
                 auto other = ModelTracker::Measure(model, row, &adjacent, dpi, native);
                 Check(other && other->Left == fallback->Left, "button in adjacent row");
+                RECT shortButton = button;
+                InflateRect(&shortButton, 0, -px(4));
+                auto centered = ModelTracker::Measure(model, row, &shortButton, dpi, native);
+                Check(centered && centered->Left == button.right, "short button on same centre line ignored");
                 adjacent = button;
                 adjacent.right = model.left + 2;
                 other = ModelTracker::Measure(model, row, &adjacent, dpi, native);
@@ -171,6 +175,24 @@ void SplitComposerTests() {
     const RECT expected{3156,1905,3236,1985};
     Check(EqualRect(&ring,&expected) && strip && strip->pitch==26,
           "measured split did not keep full toolbar and one side target");
+    // UIA can still be waiting on the old screen position while the native
+    // parent has already moved. Project both columns from one source frame.
+    const RECT origin{500,80,3910,2140};
+    for (int dx : {-4250,-81,0,70,4200}) for (int dy : {-2200,-37,0,183}) {
+        ComposerFrame frame{*left,main,{side.body,ring},origin};
+        RECT moved=origin, want=strip->bounds, one=ring, tab=side.body, picker=main.picker;
+        for (RECT* r : {&moved,&want,&one,&tab,&picker}) OffsetRect(r,dx,dy);
+        Check(frame.At(moved) && frame.At(moved),"pure client move rejected");
+        auto placed=frame.layout.Place(frame.geometry,2.5);
+        Check(placed && EqualRect(&placed->bounds,&want) && EqualRect(&frame.layout.picker,&picker) &&
+              EqualRect(&frame.side.body,&tab) && EqualRect(&frame.side.bounds,&one),
+              "translated strip, ring, selector and popup must stay together");
+        ++moved.right;
+        Check(!frame.At(moved),"resized frame used pre-resize positions");
+        --moved.right; --moved.bottom;
+        Check(!frame.At(moved)&&!frame.At({}),"invalid client kept hot areas");
+        Check(frame.At(origin)&&EqualRect(&frame.side.bounds,&ring),"roundtrip accumulated drift");
+    }
     auto compact=[](ComposerLayout row){
         row.body.top=1888;
         row.editor={row.body.left+105,row.picker.top,row.picker.left-10,row.picker.bottom};

@@ -23,9 +23,11 @@ public:
 
     // Tightly packed top-down premultiplied BGRA. The caller can reuse its
     // buffer on return. Bounds are the final screen rectangle in physical
-    // pixels. stridePx is the distance between icon centres, not row bytes.
+    // pixels. A supplied client rectangle shares the measurement's origin,
+    // even if the parent moves again before presentation. stridePx is the
+    // distance between icon centres, not row bytes.
     void Present(HWND parent, DWORD pid, RECT screenBounds, double stridePx,
-                 double dpi, const void* bgra, std::size_t byteCount);
+                 double dpi, const void* bgra, std::size_t byteCount, const RECT* client = nullptr);
     void Clear();
     HWND Handle() const;
 

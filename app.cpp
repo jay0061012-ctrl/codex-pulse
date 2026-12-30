@@ -103,7 +103,7 @@ void App::locate(HWND fg){
     }
 }
 void App::resetAnchor(){
-    resetHover();dock.Reset();probe.Reset();filter.Clear();aligned=false;hadSelector=false;lastAuto.reset();
+    resetHover();dock.Reset();probe.Reset();filter.Clear();aligned=false;hadSelector=false;
     nextAlign=0;lastFrame={};birth=0;cached.clear();pending.clear();
     if(bar)bar->Clear();
     presentSide({});
@@ -155,16 +155,17 @@ void App::position(){
         mini.hide();
         std::optional<InlineSlot> placement;
         SideSlot side;
+        RECT client{};
         if(anchored&&!settings){
             if(!EqualRect(&r,&lastFrame)||frameDpi!=dpi){
-                if(aligned&&!IsRectEmpty(&lastFrame))dock.Reframe(lastFrame,r,dpi/frameDpi);
+                if(aligned&&!hadSelector&&!IsRectEmpty(&lastFrame))dock.Reframe(lastFrame,r,dpi/frameDpi);
                 if(shown==SideChip)cardStamp=-1;
                 lastFrame=r;frameDpi=dpi;filter.Clear();nextAlign=0;
             }
             ComposerLayout layout;
-            auto native=usage.Read();auto fix=tracker->Follow(host,hostPid,dpi,native.value_or(dock.NativeRing),active,&layout,&side);
+            auto native=usage.Read();auto fix=tracker->Follow(host,hostPid,dpi,native.value_or(dock.NativeRing),active,&layout,&side,&client);
             if(fix){
-                if(fix!=lastAuto||!aligned){dock.CopyGeometry(*fix);lastAuto=fix;aligned=true;filter.Clear();}
+                dock.CopyGeometry(*fix);aligned=true;filter.Clear();
                 hadSelector=true;nextAlign=tickMs()+120;
                 placement=layout.Place(dock,dpi);
                 if(placement)remember();
@@ -174,21 +175,21 @@ void App::position(){
                     bool found=probe.Locate(r.left,r.top,width(r),height(r),dpi,aligned?&dock:nullptr);
                     bool blocked=probe.Obscured||(aligned&&CandidateOverlaps(dock,dpi,host,panel.hwnd,card.hwnd))||
                         (found&&(!aligned||probe.UnsafeAfterLayout(dock,dpi))&&CandidateOverlaps(probe,dpi,host,panel.hwnd,card.hwnd));
-                    aligned=filter.Observe(dock,probe,found,aligned,blocked,dpi,tickMs());lastAuto.reset();
+                    aligned=filter.Observe(dock,probe,found,aligned,blocked,dpi,tickMs());
                     nextAlign=tickMs()+(filter.Waiting()||blocked?90:240);
                 }
                 if(aligned)placement=layout.Place(dock,dpi);
             }
         }
-        presentInline(placement);
-        presentSide(side);
+        presentInline(placement,&client);
+        presentSide(side,&client);
     }else{
         bar->Clear();presentSide({});pitch=28;
         if(anchored&&!settings)tracker->Follow(host,hostPid,dpi,false,active);
     }
     if(open||!state.follow)placePanel(r,area,anchored);
 }
-void App::presentInline(const std::optional<InlineSlot>& placement){
+void App::presentInline(const std::optional<InlineSlot>& placement,const RECT* client){
     if(!placement){
         if(shown&&shown!=SideChip)resetHover();
         bar->Clear();
@@ -201,9 +202,9 @@ void App::presentInline(const std::optional<InlineSlot>& placement){
         Canvas c;strip(c,*view,sw/dpi,sh/dpi,pitch,shown,true,nowMs());
         render(icons,sw,sh,dpi,c);iconStamp=generation;iconPitch=pitch;iconScale=dpi;iconChip=shown;iconEmbedded=true;
     }
-    bar->Present(host,hostPid,target,pitch*dpi,dpi,icons.pixels.data(),icons.pixels.size()*4);
+    bar->Present(host,hostPid,target,pitch*dpi,dpi,icons.pixels.data(),icons.pixels.size()*4,client);
 }
-void App::presentSide(SideSlot placement){
+void App::presentSide(SideSlot placement,const RECT* client){
     if(!IsRectEmpty(&placement.bounds)){
         const RECT viewport=sideViewport(placement,lastFrame,dpi);
         if(IsRectEmpty(&viewport))placement={};
@@ -228,7 +229,7 @@ void App::presentSide(SideSlot placement){
         sideRing(c,sideData?&*sideData:nullptr,size/dpi,sideHighlighted);
         render(ring,size,size,dpi,c);ringScale=dpi;sideDirty=false;
     }
-    sideBar->Present(host,hostPid,placement.bounds,size,dpi,ring.pixels.data(),ring.pixels.size()*4);
+    sideBar->Present(host,hostPid,placement.bounds,size,dpi,ring.pixels.data(),ring.pixels.size()*4,client);
 }
 void App::setSideData(std::optional<SideUsage> data){
     if(!data&&!sideData)return;
@@ -376,7 +377,7 @@ void App::accept(){
         settings=u->settings;
         manual.clear(nowMs());view->ManualEffort=false;
         if(state.follow){
-            resetHover();filter.Clear();lastAuto.reset();nextAlign=0;
+            resetHover();filter.Clear();nextAlign=0;
             if(settings){bar->Clear();presentSide({});tracker->Follow(nullptr,0,1,false,false);toast.hide();}
         }
     }

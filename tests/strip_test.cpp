@@ -277,6 +277,48 @@ void testStrip() {
         check(GetTopWindow(host.h) == top, "ring reordered its sibling");
     }
     check(strip.Handle() == child && ring.Handle() == side, "dual movement recreated children");
+    // External layout can move or resize a child without changing its last
+    // requested frame. Presenting identical pixels must repair both cases.
+    auto disturb = [&](HWND h, int dx, int dy, int dw, int dh) {
+        verifyChild(host.h, h);
+        RECT r{};
+        check(GetWindowRect(h, &r) != 0, "read hidden child rectangle");
+        POINT origin{r.left, r.top};
+        check(ScreenToClient(host.h, &origin) != 0, "child origin in test host");
+        check(SetWindowPos(h, nullptr, origin.x + dx, origin.y + dy,
+                           r.right - r.left + dw, r.bottom - r.top + dh,
+                           SWP_NOACTIVATE | SWP_NOZORDER | SWP_HIDEWINDOW) != 0,
+              "disturb hidden test child");
+    };
+    disturb(side, 17, 9, 0, 0);
+    placeRing(8);
+    disturb(child, 0, 0, 22, 3);
+    layout(26, 2.5, 8);
+    check(strip.Handle() == child && ring.Handle() == side && GetTopWindow(host.h) == top,
+          "restoring child geometry changed handles or stacking");
+
+    // The parent can move between the tracker's read and the two separate
+    // presentations. Both submissions must use the measured client origin.
+    RECT captured{}, one{};
+    check(GetWindowRect(host.h,&captured) && GetWindowRect(side,&one),"capture motion frame");
+    for(int dx : {70, -110, 0}){
+        check(SetWindowPos(host.h,nullptr,captured.left+dx,captured.top+dx/2,0,0,
+                           SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE|SWP_HIDEWINDOW)!=0,"move test parent");
+        RECT want=rect, right=one;
+        OffsetRect(&want,dx,dx/2); OffsetRect(&right,dx,dx/2);
+        // Force placement to run instead of passing on automatic OS movement.
+        disturb(side,4,2,0,0);
+        disturb(child,-3,1,0,0);
+        strip.Present(host.h,pid,rect,stride,2.5,pixels.data(),pixels.size(),&captured);
+        ring.Present(host.h,pid,one,60,2.5,circle.data(),circle.size(),&captured);
+        waitFor([&]{
+            RECT left{},actual{};
+            return GetWindowRect(child,&left)&&GetWindowRect(side,&actual)&&
+                   EqualRect(&left,&want)&&EqualRect(&actual,&right);
+        },"old screen origin overwrote parent-relative positions");
+        verifyChild(host.h,child);verifyChild(host.h,side);
+    }
+
     for (int chip = 1; chip <= 4; ++chip) {
         POINT pt = centre(chip);
         send(WM_LBUTTONDOWN, pt, MK_LBUTTON);
@@ -316,7 +358,7 @@ void testStrip() {
     testPendingMove(host.h);
     std::cout << "PASS | isolated transparent DirectComposition child, 6 scales, 120 clicks, "
                  "8 resize/jitter clicks, 40 rapid clicks, 128 moves, cancellation, right click, "
-                 "dual strips, single ring, stable stacking, independent cleanup, no focus or capture, "
+                 "dual strips, single ring, move/size repair, stable stacking, independent cleanup, no focus or capture, "
                  "layout during 2048 queued moves\n";
 }
 

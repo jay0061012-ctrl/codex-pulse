@@ -37,10 +37,18 @@ struct AppTest {
     }
     int project(double dpi,RECT area,RECT left,int pitch,const SideSlot& right){
         ++frames;
+        // Mirror the synthetic host on our own clipped parent. Pass the
+        // same measurement origin to the two independent render threads.
+        if(!EqualRect(&a.lastFrame,&area)){
+            DWORD owner{};
+            if(!GetWindowThreadProcessId(a.host,&owner)||owner!=GetCurrentProcessId()||IsWindowVisible(a.host)||
+               !SetWindowPos(a.host,nullptr,area.left,area.top,area.right-area.left,area.bottom-area.top,
+                             SWP_NOZORDER|SWP_NOACTIVATE|SWP_HIDEWINDOW))std::exit(26);
+        }
         a.dpi=dpi;a.lastFrame=area;
         if(IsRectEmpty(&left))a.presentInline({});
-        else a.presentInline(InlineSlot{left,pitch});
-        a.presentSide(right);
+        else a.presentInline(InlineSlot{left,pitch},&area);
+        a.presentSide(right,&area);
         MSG m{};
         while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}
         // The two independent child threads can need another frame.
