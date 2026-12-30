@@ -9,7 +9,7 @@ namespace Pulse {
 internal static class CodexStartup {
     const string Name="Codex Pulse - Start with Codex";
     const string Author="Codex Pulse";
-    const string AppId="OpenAI.Codex_2p2nqsd0c76g0!App";
+    const string AppId=DesktopRoutes.PackageFamily+"!App";
     const string Runtime="Microsoft-Windows-AppModel-Runtime/Admin";
     const string Shell="Microsoft-Windows-TWinUI/Operational";
     static readonly string Executable=Assembly.GetExecutingAssembly().Location;

@@ -111,7 +111,7 @@ internal class Log {
             if(Account!="")return;
             Account=Json.Account(s);Id=Json.Field(s,"id",p);
             string source=Json.Field(s,"source",p),sub=Json.Field(s,"thread_source",p);
-            Child=(sub!=""&&sub!="user")||s.IndexOf("\"subagent\":",StringComparison.Ordinal)>=0;
+            Child=(sub!=""&&sub!="user"&&sub!="agent_created_thread")||s.IndexOf("\"subagent\":",StringComparison.Ordinal)>=0;
             Cli=source=="exec"||source=="cli"; return;
         }
         if(type=="turn_context"){Identify(Json.Field(s,"model",p));Effort=Json.Field(s,"effort",p);return;}

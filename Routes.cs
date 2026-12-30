@@ -35,10 +35,11 @@ internal sealed class ConversationPool {
 // generates any new tokens. Its conversationId can be a client placeholder.
 // Only ownerRoutePath identifies the local rollout for this window.
 internal class DesktopRoutes {
-    readonly string root;
+    internal const string PackageFamily="OpenAI.Codex_2p2nqsd0c76g0";
+    readonly string[] roots;
     int pid,focused,lastNav;
     DateTime discover,launched;
-    string[] paths=new string[0];
+    string[][] groups=new string[0][];
     readonly Dictionary<string,long> offsets=new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<int,string> windows=new Dictionary<int,string>();
     // A settings route and a new chat both have no thread id. Track the
@@ -48,12 +49,18 @@ internal class DesktopRoutes {
     readonly Dictionary<long,int> bindings=new Dictionary<long,int>();
     readonly byte[] buffer=new byte[65536];
     const int MaxBytes=4*1024*1024;
-    public DesktopRoutes(string directory=null){
-        root=directory??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Codex","Logs");
+    // Packaged desktop logs may live in the per-user MSIX cache. Never scan
+    // unrelated packages. An explicit directory still overrides all defaults.
+    public DesktopRoutes(string directory=null):this(directory,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)){}
+    internal DesktopRoutes(string directory,string local){
+        roots=directory!=null?new[]{directory}:new[]{
+            Path.Combine(local,"Packages",PackageFamily,"LocalCache","Local","Codex","Logs"),
+            Path.Combine(local,"Codex","Logs")
+        };
     }
     void Reset(int processId) {
         pid=processId;focused=lastNav=0;windows.Clear();bindings.Clear();pools.Clear();settings.Clear();
-        offsets.Clear();paths=new string[0];discover=launched=DateTime.MinValue;
+        offsets.Clear();groups=new string[0][];discover=launched=DateTime.MinValue;
         if(pid>0)try{using(var p=Process.GetProcessById(pid))launched=p.StartTime.ToUniversalTime().AddSeconds(-3);}catch{}
     }
     static string Field(string line,string key){
@@ -83,11 +90,15 @@ internal class DesktopRoutes {
     }
     void Discover(){
         discover=DateTime.UtcNow.AddSeconds(4);
-        if(!Directory.Exists(root))return;
-        var files=new DirectoryInfo(root).EnumerateFiles("codex-desktop-*-"+pid+"-t0-*.log",SearchOption.AllDirectories)
-            .Where(f=>f.CreationTimeUtc>=launched).OrderByDescending(f=>f.CreationTimeUtc).Take(4)
-            .Reverse().Select(f=>f.FullName).ToArray();
-        paths=files;
+        var found=new List<string[]>();
+        foreach(string root in roots)try{
+            if(!Directory.Exists(root))continue;
+            var files=new DirectoryInfo(root).EnumerateFiles("codex-desktop-*-"+pid+"-t0-*.log",SearchOption.AllDirectories)
+                .Where(f=>f.CreationTimeUtc>=launched).OrderByDescending(f=>f.CreationTimeUtc).Take(4)
+                .Reverse().Select(f=>f.FullName).ToArray();
+            if(files.Length>0)found.Add(files);
+        }catch(IOException){}catch(UnauthorizedAccessException){}
+        groups=found.ToArray();
     }
     // FileInfo can report the pre-flush file size while Electron has it open.
     // Commit only newline terminated records. Never persist desktop log text.
@@ -124,9 +135,13 @@ internal class DesktopRoutes {
         if(pid!=processId)Reset(processId);
         if(pid<=0||hwnd==0)return null; // standalone outside the desktop
         focused=lastNav=0;
-        if(DateTime.UtcNow>=discover)try{Discover();}catch(IOException){}catch(UnauthorizedAccessException){}
+        if(DateTime.UtcNow>=discover)Discover();
         int readable=0;
-        foreach(string path in paths)try{Tail(path);readable++;}catch(IOException){}catch(UnauthorizedAccessException){}
+        // Use only one readable source, even when a junction aliases the two.
+        foreach(var paths in groups){
+            foreach(string path in paths)try{Tail(path);readable++;}catch(IOException){}catch(UnauthorizedAccessException){}
+            if(readable>0)break;
+        }
         if(readable==0){
             var retry=DateTime.UtcNow.AddSeconds(1);if(retry<discover)discover=retry;
             return "";
